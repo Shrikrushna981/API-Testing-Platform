@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: test-config
+data:
+  APP_NAME: "API Testing Platform API"
+  API_BASE_PREFIX: "/api/testing/v1"
+  API_V1_PREFIX: "/api/testing/v1"
+  FILESTORE_DIR: "/mnt/filestore/payloads"
+  REPORTS_DIR: "/mnt/filestore/reports"
+  OCR_RAW_TEXT_API_URL: "http://raw-text-api.default.svc.cluster.local/raw-text-extraction"
+  MSSQL_SERVER: "sqlserver.default.svc.cluster.local:3307"
+  MSSQL_DATABASE: "ocr_testing"
+  MSSQL_DRIVER: "ODBC Driver 18 for SQL Server"
+  MSSQL_USERNAME: "sa"
+  MSSQL_PASSWORD: "REPLACE_ME_IN_SECRET_OR_CONFIG"

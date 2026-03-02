@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ocr-testing-backend
+  labels:
+    app: ocr-testing-backend
+spec:
+  type: ClusterIP
+  selector:
+    app: ocr-testing-backend
+  ports:
+    - name: http
+      port: 8442
+      targetPort: 8442
+

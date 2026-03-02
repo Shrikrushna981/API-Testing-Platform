@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ocr-testing-frontend
+  labels:
+    app: ocr-testing-frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ocr-testing-frontend
+  template:
+    metadata:
+      labels:
+        app: ocr-testing-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: your-registry/ocr-testing-frontend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          envFrom:
+            - configMapRef:
+                name: test-config
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+

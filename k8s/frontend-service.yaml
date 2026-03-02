@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ocr-testing-frontend
+  labels:
+    app: ocr-testing-frontend
+spec:
+  type: ClusterIP
+  selector:
+    app: ocr-testing-frontend
+  ports:
+    - name: http
+      port: 8008
+      targetPort: 8080
+
