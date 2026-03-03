@@ -1,0 +1,47 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ocr-testing-browser-runner
+  labels:
+    app: ocr-testing-browser-runner
+spec:
+  # Runs every 5 minutes and picks due BROWSER schedules from DB.
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app: ocr-testing-browser-runner
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          containers:
+            - name: runner
+              image: your-registry/ocr-testing-browser-runner:latest
+              imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: false
+              env:
+                - name: API_BASE_URL
+                  value: "http://ocr-testing-backend:8442/api/testing/v1"
+                - name: REQUEST_TIMEOUT_MS
+                  value: "60000"
+                - name: SCHEDULE_RUNNER_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: schedule-browser-runner-secret
+                      key: SCHEDULE_RUNNER_TOKEN
+          # Optional host entries if you need static mapping inside Chromium pod.
+          # hostAliases:
+          #   - ip: "10.10.20.30"
+          #     hostnames:
+          #       - "my-internal-api.local"

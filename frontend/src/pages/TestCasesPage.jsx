@@ -2,7 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 
 import JsonTreeSelector from "../components/JsonTreeSelector";
 import { fetchAPIEndpoints } from "../services/apiEndpoints";
-import { createTestCase } from "../services/testCases";
+import {
+  createTestCase,
+  createScheduledExecution,
+  executeTestCases,
+  fetchTestCaseCategories,
+  fetchTestCases,
+} from "../services/testCases";
 
 const initialSpecialCases = {
   aadhaar_masking: {
@@ -23,6 +29,8 @@ const pathPickerTargets = [
   { value: "aadhaar_number", label: "Aadhaar Masking - Aadhaar Number Fields" },
   { value: "watermark_base64", label: "Watermarking - Base64 Fields" },
 ];
+
+const NEW_CATEGORY_VALUE = "__new_category__";
 
 function parsePathList(rawText) {
   return rawText
@@ -57,12 +65,28 @@ function buildSpecialCasesPayload(specialCases) {
 
 function TestCasesPage() {
   const [apiOptions, setApiOptions] = useState([]);
-  const [loadingApis, setLoadingApis] = useState(true);
+  const [categories, setCategories] = useState([]);
+  const [testCases, setTestCases] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [executing, setExecuting] = useState(false);
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [selectedCaseIds, setSelectedCaseIds] = useState([]);
+  const [executionDescription, setExecutionDescription] = useState("");
+  const [showScheduleForm, setShowScheduleForm] = useState(false);
+  const [scheduleType, setScheduleType] = useState("DAILY");
+  const [scheduleExecutionMode, setScheduleExecutionMode] = useState("SERVER");
+  const [scheduleIntervalDays, setScheduleIntervalDays] = useState("2");
+  const [scheduleRunDate, setScheduleRunDate] = useState("");
+  const [scheduleRunTime, setScheduleRunTime] = useState("");
+  const [scheduleDescription, setScheduleDescription] = useState("");
+  const [scheduling, setScheduling] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
   const [name, setName] = useState("");
+  const [selectedCategoryValue, setSelectedCategoryValue] = useState("");
+  const [newCategoryName, setNewCategoryName] = useState("");
   const [apiEndpointId, setApiEndpointId] = useState("");
   const [requestFile, setRequestFile] = useState(null);
   const [truthFile, setTruthFile] = useState(null);
@@ -73,26 +97,56 @@ function TestCasesPage() {
   const [pathPickerMessage, setPathPickerMessage] = useState("");
 
   const selectedCount = useMemo(() => selectedKeys.length, [selectedKeys]);
+  const groupedTestCases = useMemo(() => {
+    const grouped = {};
+    for (const testCase of testCases) {
+      const category = testCase.category_name || "Uncategorized";
+      if (!grouped[category]) {
+        grouped[category] = [];
+      }
+      grouped[category].push(testCase);
+    }
+    return Object.entries(grouped).sort(([a], [b]) => a.localeCompare(b));
+  }, [testCases]);
   const activePathTargetLabel = useMemo(
     () => pathPickerTargets.find((item) => item.value === pathPickerTarget)?.label || "",
     [pathPickerTarget]
   );
+  const allVisibleSelected = useMemo(() => {
+    if (testCases.length === 0) {
+      return false;
+    }
+    return testCases.every((testCase) => selectedCaseIds.includes(testCase.id));
+  }, [selectedCaseIds, testCases]);
 
   useEffect(() => {
-    async function loadApis() {
-      setLoadingApis(true);
-      try {
-        const data = await fetchAPIEndpoints();
-        setApiOptions(data);
-      } catch (err) {
-        setError(err.message || "Failed to load APIs");
-      } finally {
-        setLoadingApis(false);
-      }
-    }
-
-    loadApis();
+    loadData();
   }, []);
+
+  async function loadData() {
+    setError("");
+    setLoading(true);
+    try {
+      const [apiData, categoryData, caseData] = await Promise.all([
+        fetchAPIEndpoints(),
+        fetchTestCaseCategories(),
+        fetchTestCases(),
+      ]);
+
+      setApiOptions(apiData);
+      setCategories(categoryData);
+      setTestCases(caseData);
+      setSelectedCaseIds((prev) => prev.filter((caseId) => caseData.some((item) => item.id === caseId)));
+
+      if (caseData.length === 0) {
+        setShowCreateForm(true);
+      }
+    } catch (err) {
+      setError(err.message || "Failed to load test case data");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function onTruthFileChange(event) {
     const file = event.target.files?.[0] || null;
@@ -135,6 +189,8 @@ function TestCasesPage() {
 
   function resetForm() {
     setName("");
+    setSelectedCategoryValue("");
+    setNewCategoryName("");
     setApiEndpointId("");
     setRequestFile(null);
     setTruthFile(null);
@@ -171,22 +227,152 @@ function TestCasesPage() {
     }
   }
 
+  function toggleTestCaseSelection(testCaseId) {
+    setSelectedCaseIds((prev) => {
+      if (prev.includes(testCaseId)) {
+        return prev.filter((id) => id !== testCaseId);
+      }
+      return [...prev, testCaseId];
+    });
+  }
+
+  function toggleSelectAll() {
+    if (allVisibleSelected) {
+      setSelectedCaseIds([]);
+      return;
+    }
+    setSelectedCaseIds(testCases.map((testCase) => testCase.id));
+  }
+
+  function isCategoryFullySelected(categoryCases) {
+    return categoryCases.length > 0 && categoryCases.every((testCase) => selectedCaseIds.includes(testCase.id));
+  }
+
+  function toggleCategorySelection(categoryCases) {
+    const categoryCaseIds = categoryCases.map((testCase) => testCase.id);
+    const fullySelected = isCategoryFullySelected(categoryCases);
+
+    setSelectedCaseIds((prev) => {
+      if (fullySelected) {
+        return prev.filter((id) => !categoryCaseIds.includes(id));
+      }
+      const nextSet = new Set(prev);
+      for (const id of categoryCaseIds) {
+        nextSet.add(id);
+      }
+      return Array.from(nextSet);
+    });
+  }
+
+  async function onExecuteSelected() {
+    if (selectedCaseIds.length === 0) {
+      return;
+    }
+
+    if (!executionDescription.trim()) {
+      setError("Execution description is required");
+      return;
+    }
+
+    setError("");
+    setSuccess("");
+    setExecuting(true);
+    try {
+      const result = await executeTestCases(selectedCaseIds, executionDescription.trim());
+      setSuccess(
+        `Execution run ${result.execution_run_id} completed. Passed: ${result.passed_tests}, Failed: ${result.failed_tests}.`
+      );
+      setSelectedCaseIds([]);
+      setExecutionDescription("");
+    } catch (err) {
+      setError(err.message || "Failed to execute selected test cases");
+    } finally {
+      setExecuting(false);
+    }
+  }
+
+  async function onCreateSchedule() {
+    if (selectedCaseIds.length === 0) {
+      setError("Select at least one test case or category before scheduling");
+      return;
+    }
+    if (!scheduleDescription.trim()) {
+      setError("Schedule description is required");
+      return;
+    }
+    if (!scheduleRunTime) {
+      setError("Schedule execution time is required");
+      return;
+    }
+    if (scheduleType === "EVERY_N_DAYS" && Number(scheduleIntervalDays) < 1) {
+      setError("Every N days must be at least 1");
+      return;
+    }
+    if (scheduleType === "ONCE" && !scheduleRunDate) {
+      setError("Please select a fixed day for one-time schedule");
+      return;
+    }
+
+    setError("");
+    setSuccess("");
+    setScheduling(true);
+    try {
+      const payload = {
+        test_case_ids: selectedCaseIds,
+        schedule_type: scheduleType,
+        execution_mode: scheduleExecutionMode,
+        run_time: scheduleRunTime,
+        description: scheduleDescription.trim(),
+      };
+      if (scheduleType === "EVERY_N_DAYS") {
+        payload.interval_days = Number(scheduleIntervalDays);
+      }
+      if (scheduleType === "ONCE") {
+        payload.run_date = scheduleRunDate;
+      }
+
+      const created = await createScheduledExecution(payload);
+      setSuccess(`Schedule created (ID: ${created.id})`);
+      setShowScheduleForm(false);
+      setScheduleDescription("");
+      setScheduleRunDate("");
+      setScheduleRunTime("");
+    } catch (err) {
+      setError(err.message || "Failed to create schedule");
+    } finally {
+      setScheduling(false);
+    }
+  }
+
   async function onSubmit(event) {
     event.preventDefault();
     setError("");
     setSuccess("");
 
-    if (!apiEndpointId || !requestFile || !truthFile || !name.trim()) {
+    if (!apiEndpointId || !requestFile || !truthFile) {
       setError("Please complete all required fields");
       return;
     }
 
+    if (!selectedCategoryValue) {
+      setError("Please select a category");
+      return;
+    }
+
+    if (selectedCategoryValue === NEW_CATEGORY_VALUE && !newCategoryName.trim()) {
+      setError("Please provide a new category name");
+      return;
+    }
+
     const specialCasesPayload = buildSpecialCasesPayload(specialCases);
+    const selectedCategory = categories.find((item) => String(item.id) === selectedCategoryValue);
 
     setSubmitting(true);
     try {
       const response = await createTestCase({
         name: name.trim(),
+        categoryId: selectedCategory ? selectedCategory.id : undefined,
+        categoryName: selectedCategoryValue === NEW_CATEGORY_VALUE ? newCategoryName.trim() : undefined,
         apiEndpointId: Number(apiEndpointId),
         requestFile,
         truthFile,
@@ -196,6 +382,8 @@ function TestCasesPage() {
 
       setSuccess(`Test case created (ID: ${response.test_case.id})`);
       resetForm();
+      await loadData();
+      setShowCreateForm(false);
     } catch (err) {
       setError(err.message || "Failed to create test case");
     } finally {
@@ -206,220 +394,452 @@ function TestCasesPage() {
   return (
     <section className="max-w-5xl">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900">New Test Case</h1>
+        <h1 className="text-2xl font-bold text-slate-900">Test Cases</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Upload request/truth JSON, pick nested validation keys, and configure special-case rules.
+          Select categories or individual test cases for execution, or add a new test case.
         </p>
       </div>
 
-      <form onSubmit={onSubmit} className="space-y-6">
-        <div className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 md:grid-cols-2">
-          <div>
-            <label htmlFor="name" className="mb-1 block text-sm font-medium text-slate-700">
-              Test Case Name
-            </label>
-            <input
-              id="name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none"
-              placeholder="Passport OCR - Baseline"
-              required
-            />
-          </div>
+      <div className="mb-4 rounded-xl border border-slate-200 bg-white p-4">
+        <label className="mb-1 block text-sm font-medium text-slate-700">Execution Description</label>
+        <input
+          type="text"
+          value={executionDescription}
+          onChange={(event) => setExecutionDescription(event.target.value)}
+          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          placeholder="Regression run for OCR responses after masking changes"
+        />
+      </div>
 
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={onExecuteSelected}
+          disabled={executing || selectedCaseIds.length === 0 || loading}
+          className="rounded-lg bg-brand-600 px-5 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+        >
+          {executing ? "Executing..." : `Execute${selectedCaseIds.length ? ` (${selectedCaseIds.length})` : ""}`}
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowScheduleForm((prev) => !prev)}
+          disabled={loading || selectedCaseIds.length === 0}
+          className="rounded-lg border border-brand-600 bg-white px-5 py-2 text-sm font-semibold text-brand-700 hover:bg-brand-50 disabled:opacity-60"
+        >
+          {showScheduleForm ? "Close Schedule" : "Schedule Execution"}
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowCreateForm((prev) => !prev)}
+          className="rounded-lg border border-slate-300 bg-white px-5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          {showCreateForm ? "Close form" : "Add a test case"}
+        </button>
+      </div>
+
+      {showScheduleForm && (
+        <div className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <h2 className="text-lg font-semibold text-slate-900">Schedule Execution</h2>
           <div>
-            <label htmlFor="apiEndpointId" className="mb-1 block text-sm font-medium text-slate-700">
-              Select API Endpoint
-            </label>
+            <label className="mb-1 block text-sm font-medium text-slate-700">Schedule Type</label>
             <select
-              id="apiEndpointId"
-              value={apiEndpointId}
-              onChange={(event) => setApiEndpointId(event.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none"
-              disabled={loadingApis}
-              required
+              value={scheduleType}
+              onChange={(event) => setScheduleType(event.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             >
-              <option value="">{loadingApis ? "Loading APIs..." : "Choose API"}</option>
-              {apiOptions.map((api) => (
-                <option key={api.id} value={api.id}>
-                  {api.name} ({api.method})
-                </option>
-              ))}
+              <option value="DAILY">Execute everyday</option>
+              <option value="EVERY_N_DAYS">Execute every __ days</option>
+              <option value="ONCE">Execute once on fixed day</option>
             </select>
           </div>
 
           <div>
-            <label htmlFor="requestJson" className="mb-1 block text-sm font-medium text-slate-700">
-              Request JSON
-            </label>
-            <input
-              id="requestJson"
-              type="file"
-              accept="application/json,.json"
-              onChange={(event) => setRequestFile(event.target.files?.[0] || null)}
+            <label className="mb-1 block text-sm font-medium text-slate-700">Execution Mode</label>
+            <select
+              value={scheduleExecutionMode}
+              onChange={(event) => setScheduleExecutionMode(event.target.value)}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              required
+            >
+              <option value="SERVER">Run from server</option>
+              <option value="BROWSER">Run from browser runner (CronJob)</option>
+            </select>
+            {scheduleExecutionMode === "BROWSER" && (
+              <p className="mt-1 text-xs text-amber-700">
+                Requires browser runner CronJob. Existing app flow remains unchanged if CronJob is not deployed.
+              </p>
+            )}
+          </div>
+
+          {scheduleType === "EVERY_N_DAYS" && (
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">Every how many days?</label>
+              <input
+                type="number"
+                min="1"
+                value={scheduleIntervalDays}
+                onChange={(event) => setScheduleIntervalDays(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          )}
+
+          {scheduleType === "ONCE" && (
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">Fixed Day</label>
+              <input
+                type="date"
+                value={scheduleRunDate}
+                onChange={(event) => setScheduleRunDate(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1 block text-sm font-medium text-slate-700">Execution Time (UTC)</label>
+            <input
+              type="time"
+              value={scheduleRunTime}
+              onChange={(event) => setScheduleRunTime(event.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
 
           <div>
-            <label htmlFor="truthJson" className="mb-1 block text-sm font-medium text-slate-700">
-              Truth JSON
-            </label>
+            <label className="mb-1 block text-sm font-medium text-slate-700">Schedule Description</label>
             <input
-              id="truthJson"
-              type="file"
-              accept="application/json,.json"
-              onChange={onTruthFileChange}
+              type="text"
+              value={scheduleDescription}
+              onChange={(event) => setScheduleDescription(event.target.value)}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              required
+              placeholder="Nightly OCR regression schedule"
             />
           </div>
-        </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-slate-900">Validation Key Selection</h2>
-            <span className="text-sm text-slate-600">Selected: {selectedCount}</span>
-          </div>
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            {pathPickerTargets.map((target) => (
-              <button
-                key={target.value}
-                type="button"
-                onClick={() => setPathPickerTarget(target.value)}
-                className={`rounded border px-2 py-1 text-xs font-semibold ${
-                  pathPickerTarget === target.value
-                    ? "border-brand-600 bg-brand-50 text-brand-700"
-                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                Pick for {target.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setPathPickerTarget("")}
-              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              onClick={onCreateSchedule}
+              disabled={scheduling}
+              className="rounded-lg bg-brand-600 px-5 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
             >
-              Disable Path Picker
+              {scheduling ? "Scheduling..." : "Create Schedule"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowScheduleForm(false)}
+              className="rounded-lg border border-slate-300 bg-white px-5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
             </button>
           </div>
-          {pathPickerMessage && <p className="mb-2 text-xs text-emerald-700">{pathPickerMessage}</p>}
-          <JsonTreeSelector
-            jsonData={truthJsonData}
-            selectedKeys={selectedKeys}
-            onChange={setSelectedKeys}
-            onPathSelect={pathPickerTarget ? onPathPick : undefined}
-            pathPickerTargetLabel={activePathTargetLabel}
-          />
-          {selectedKeys.length > 0 && (
-            <p className="mt-3 text-xs text-slate-600">{selectedKeys.join(", ")}</p>
-          )}
+        </div>
+      )}
+
+      <div className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-3 flex items-center gap-2">
+          <input type="checkbox" checked={allVisibleSelected} onChange={toggleSelectAll} />
+          <span className="text-sm font-medium text-slate-700">Select all categories and test cases</span>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-5">
-          <h2 className="text-lg font-semibold text-slate-900">Special Cases</h2>
+        {loading && <p className="text-sm text-slate-500">Loading test cases...</p>}
+        {!loading && groupedTestCases.length === 0 && (
+          <p className="text-sm text-slate-500">No test cases found. Click "Add a test case" to create one.</p>
+        )}
 
-          <div className="rounded-lg border border-slate-200 p-4">
-            <label className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-              <input
-                type="checkbox"
-                checked={specialCases.aadhaar_masking.enabled}
-                onChange={() => updateAadhaarField("enabled", !specialCases.aadhaar_masking.enabled)}
-              />
-              Aadhaar Masking
-            </label>
-            <p className="mt-1 text-xs text-slate-600">
-              Provide response dot-paths for masked image base64 fields and Aadhaar number fields (comma or newline separated).
-            </p>
-            <div className="mt-3 grid gap-3 md:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Masked Base64 Field Paths</label>
-                <textarea
-                  rows={3}
-                  value={specialCases.aadhaar_masking.base64_fields_text}
-                  onChange={(event) => updateAadhaarField("base64_fields_text", event.target.value)}
-                  placeholder="document.masked_front_base64"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
+        {!loading && groupedTestCases.length > 0 && (
+          <div className="space-y-4">
+            {groupedTestCases.map(([categoryName, categoryCases]) => (
+              <div key={categoryName} className="rounded-lg border border-slate-200">
+                <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2">
+                  <label className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={isCategoryFullySelected(categoryCases)}
+                      onChange={() => toggleCategorySelection(categoryCases)}
+                    />
+                    {categoryName}
+                  </label>
+                  <span className="text-xs text-slate-600">{categoryCases.length} test case(s)</span>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {categoryCases.map((testCase) => (
+                    <label key={testCase.id} className="flex items-start gap-3 px-4 py-3 text-sm hover:bg-slate-50">
+                      <input
+                        type="checkbox"
+                        checked={selectedCaseIds.includes(testCase.id)}
+                        onChange={() => toggleTestCaseSelection(testCase.id)}
+                        className="mt-1"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-medium text-slate-900">{testCase.name}</p>
+                        <p className="text-xs text-slate-600">
+                          API ID: {testCase.api_endpoint_id} | Validation Keys: {testCase.validation_rules?.length || 0} |
+                          {testCase.is_active ? " Active" : " Inactive"}
+                        </p>
+                      </div>
+                    </label>
+                  ))}
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Aadhaar Number Field Paths</label>
-                <textarea
-                  rows={3}
-                  value={specialCases.aadhaar_masking.aadhaar_number_fields_text}
-                  onChange={(event) => updateAadhaarField("aadhaar_number_fields_text", event.target.value)}
-                  placeholder="document.aadhaar_number"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
+            ))}
           </div>
+        )}
+      </div>
 
-          <div className="rounded-lg border border-slate-200 p-4">
-            <label className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+      {showCreateForm && (
+        <form onSubmit={onSubmit} className="space-y-6">
+          <div className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 md:grid-cols-2">
+            <div>
+              <label htmlFor="name" className="mb-1 block text-sm font-medium text-slate-700">
+                Test Case Name (Optional)
+              </label>
               <input
-                type="checkbox"
-                checked={specialCases.watermarking.enabled}
-                onChange={() => updateWatermarkField("enabled", !specialCases.watermarking.enabled)}
+                id="name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none"
+                placeholder="If blank, auto-generated from category"
               />
-              Watermarking
-            </label>
-            <p className="mt-1 text-xs text-slate-600">
-              Provide watermarked base64 response field path(s) and watermark text. OCR raw text must match watermark at ~80%.
-            </p>
-            <div className="mt-3 grid gap-3 md:grid-cols-3">
+            </div>
+
+            <div>
+              <label htmlFor="category" className="mb-1 block text-sm font-medium text-slate-700">
+                Category
+              </label>
+              <select
+                id="category"
+                value={selectedCategoryValue}
+                onChange={(event) => setSelectedCategoryValue(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none"
+                required
+              >
+                <option value="">Choose category</option>
+                {categories.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.name}
+                  </option>
+                ))}
+                <option value={NEW_CATEGORY_VALUE}>+ Add new category</option>
+              </select>
+            </div>
+
+            {selectedCategoryValue === NEW_CATEGORY_VALUE && (
               <div className="md:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-700">Watermarked Base64 Field Paths</label>
-                <textarea
-                  rows={3}
-                  value={specialCases.watermarking.base64_fields_text}
-                  onChange={(event) => updateWatermarkField("base64_fields_text", event.target.value)}
-                  placeholder="document.watermarked_base64"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Similarity Threshold</label>
+                <label htmlFor="newCategory" className="mb-1 block text-sm font-medium text-slate-700">
+                  New Category Name
+                </label>
                 <input
-                  type="number"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  value={specialCases.watermarking.threshold}
-                  onChange={(event) => updateWatermarkField("threshold", event.target.value)}
+                  id="newCategory"
+                  value={newCategoryName}
+                  onChange={(event) => setNewCategoryName(event.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  placeholder="Aadhaar OCR"
+                  required
                 />
               </div>
+            )}
+
+            <div>
+              <label htmlFor="apiEndpointId" className="mb-1 block text-sm font-medium text-slate-700">
+                Select API Endpoint
+              </label>
+              <select
+                id="apiEndpointId"
+                value={apiEndpointId}
+                onChange={(event) => setApiEndpointId(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none"
+                disabled={loading}
+                required
+              >
+                <option value="">{loading ? "Loading APIs..." : "Choose API"}</option>
+                {apiOptions.map((api) => (
+                  <option key={api.id} value={api.id}>
+                    {api.name} ({api.method})
+                  </option>
+                ))}
+              </select>
             </div>
-            <div className="mt-3">
-              <label className="mb-1 block text-xs font-medium text-slate-700">Watermark Text</label>
+
+            <div>
+              <label htmlFor="requestJson" className="mb-1 block text-sm font-medium text-slate-700">
+                Request JSON
+              </label>
               <input
-                type="text"
-                value={specialCases.watermarking.watermark_text}
-                onChange={(event) => updateWatermarkField("watermark_text", event.target.value)}
-                placeholder="CONFIDENTIAL"
+                id="requestJson"
+                type="file"
+                accept="application/json,.json"
+                onChange={(event) => setRequestFile(event.target.files?.[0] || null)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                required
+              />
+            </div>
+
+            <div>
+              <label htmlFor="truthJson" className="mb-1 block text-sm font-medium text-slate-700">
+                Truth JSON
+              </label>
+              <input
+                id="truthJson"
+                type="file"
+                accept="application/json,.json"
+                onChange={onTruthFileChange}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                required
               />
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            type="submit"
-            disabled={submitting}
-            className="rounded-lg bg-brand-600 px-5 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
-          >
-            {submitting ? "Saving..." : "Create Test Case"}
-          </button>
-        </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-slate-900">Validation Key Selection</h2>
+              <span className="text-sm text-slate-600">Selected: {selectedCount}</span>
+            </div>
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              {pathPickerTargets.map((target) => (
+                <button
+                  key={target.value}
+                  type="button"
+                  onClick={() => setPathPickerTarget(target.value)}
+                  className={`rounded border px-2 py-1 text-xs font-semibold ${
+                    pathPickerTarget === target.value
+                      ? "border-brand-600 bg-brand-50 text-brand-700"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  Pick for {target.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setPathPickerTarget("")}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Disable Path Picker
+              </button>
+            </div>
+            {pathPickerMessage && <p className="mb-2 text-xs text-emerald-700">{pathPickerMessage}</p>}
+            <JsonTreeSelector
+              jsonData={truthJsonData}
+              selectedKeys={selectedKeys}
+              onChange={setSelectedKeys}
+              onPathSelect={pathPickerTarget ? onPathPick : undefined}
+              pathPickerTargetLabel={activePathTargetLabel}
+            />
+            {selectedKeys.length > 0 && <p className="mt-3 text-xs text-slate-600">{selectedKeys.join(", ")}</p>}
+          </div>
 
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        {success && <p className="text-sm text-emerald-700">{success}</p>}
-      </form>
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-5">
+            <h2 className="text-lg font-semibold text-slate-900">Special Cases</h2>
+
+            <div className="rounded-lg border border-slate-200 p-4">
+              <label className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={specialCases.aadhaar_masking.enabled}
+                  onChange={() => updateAadhaarField("enabled", !specialCases.aadhaar_masking.enabled)}
+                />
+                Aadhaar Masking
+              </label>
+              <p className="mt-1 text-xs text-slate-600">
+                Provide response dot-paths for masked image base64 fields and Aadhaar number fields (comma or newline
+                separated).
+              </p>
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Masked Base64 Field Paths</label>
+                  <textarea
+                    rows={3}
+                    value={specialCases.aadhaar_masking.base64_fields_text}
+                    onChange={(event) => updateAadhaarField("base64_fields_text", event.target.value)}
+                    placeholder="document.masked_front_base64"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Aadhaar Number Field Paths</label>
+                  <textarea
+                    rows={3}
+                    value={specialCases.aadhaar_masking.aadhaar_number_fields_text}
+                    onChange={(event) => updateAadhaarField("aadhaar_number_fields_text", event.target.value)}
+                    placeholder="document.aadhaar_number"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 p-4">
+              <label className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={specialCases.watermarking.enabled}
+                  onChange={() => updateWatermarkField("enabled", !specialCases.watermarking.enabled)}
+                />
+                Watermarking
+              </label>
+              <p className="mt-1 text-xs text-slate-600">
+                Provide watermarked base64 response field path(s) and watermark text. OCR raw text must match watermark at
+                ~80%.
+              </p>
+              <div className="mt-3 grid gap-3 md:grid-cols-3">
+                <div className="md:col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Watermarked Base64 Field Paths</label>
+                  <textarea
+                    rows={3}
+                    value={specialCases.watermarking.base64_fields_text}
+                    onChange={(event) => updateWatermarkField("base64_fields_text", event.target.value)}
+                    placeholder="document.watermarked_base64"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Similarity Threshold</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={specialCases.watermarking.threshold}
+                    onChange={(event) => updateWatermarkField("threshold", event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="mt-3">
+                <label className="mb-1 block text-xs font-medium text-slate-700">Watermark Text</label>
+                <input
+                  type="text"
+                  value={specialCases.watermarking.watermark_text}
+                  onChange={(event) => updateWatermarkField("watermark_text", event.target.value)}
+                  placeholder="CONFIDENTIAL"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-brand-600 px-5 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+            >
+              {submitting ? "Saving..." : "Create Test Case"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCreateForm(false)}
+              className="rounded-lg border border-slate-300 bg-white px-5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {error && <p className="text-sm text-red-600">{error}</p>}
+      {success && <p className="text-sm text-emerald-700">{success}</p>}
     </section>
   );
 }

@@ -51,6 +51,7 @@ function ExecutionResultsPage() {
           <thead className="bg-slate-50">
             <tr>
               <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Run ID</th>
+              <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Description</th>
               <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Status</th>
               <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Total</th>
               <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Passed</th>
@@ -63,7 +64,7 @@ function ExecutionResultsPage() {
           <tbody className="divide-y divide-slate-100">
             {loading && (
               <tr>
-                <td className="px-4 py-6 text-sm text-slate-500" colSpan={8}>
+                <td className="px-4 py-6 text-sm text-slate-500" colSpan={9}>
                   Loading execution history...
                 </td>
               </tr>
@@ -71,7 +72,7 @@ function ExecutionResultsPage() {
 
             {!loading && runs.length === 0 && (
               <tr>
-                <td className="px-4 py-6 text-sm text-slate-500" colSpan={8}>
+                <td className="px-4 py-6 text-sm text-slate-500" colSpan={9}>
                   No execution runs found.
                 </td>
               </tr>
@@ -81,6 +82,7 @@ function ExecutionResultsPage() {
               runs.map((run) => (
                 <tr key={run.id} className="hover:bg-slate-50">
                   <td className="px-4 py-3 text-sm text-slate-800">{run.id}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{run.description || "-"}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{run.status}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{run.total_tests}</td>
                   <td className="px-4 py-3 text-sm text-emerald-700">{run.passed_tests}</td>

@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 
 import pandas as pd
+from kubernetes import client, config
+from kubernetes.config.config_exception import ConfigException
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.execution_run import ExecutionRun
@@ -29,8 +31,92 @@ def _serialize_mismatch_fields(mismatches: list[dict]) -> str:
     return ", ".join(fields)
 
 
+def _extract_image_tag(image: str) -> str:
+    if not image:
+        return ""
+    if "@" in image:
+        return image.split("@", 1)[1]
+    tail = image.rsplit("/", 1)[-1]
+    if ":" in tail:
+        return tail.rsplit(":", 1)[-1]
+    return "latest/unspecified"
+
+
+def _collect_deployment_snapshot_rows() -> list[dict]:
+    try:
+        try:
+            config.load_incluster_config()
+        except ConfigException:
+            config.load_kube_config()
+
+        api = client.AppsV1Api()
+        deployments = api.list_namespaced_deployment(namespace="fcpguat", watch=False).items
+    except Exception as exc:
+        return [
+            {
+                "Namespace": "-",
+                "Deployment": "snapshot_unavailable",
+                "Container": "-",
+                "Image": "-",
+                "Image Tag": "-",
+                "Status": f"Failed to read cluster deployments: {exc}",
+            }
+        ]
+
+    rows: list[dict] = []
+    for deployment in deployments:
+        namespace = deployment.metadata.namespace if deployment.metadata else "-"
+        deployment_name = deployment.metadata.name if deployment.metadata else "-"
+        containers = (deployment.spec.template.spec.containers or []) if deployment.spec and deployment.spec.template and deployment.spec.template.spec else []
+
+        if not containers:
+            rows.append(
+                {
+                    "Namespace": namespace,
+                    "Deployment": deployment_name,
+                    "Container": "-",
+                    "Image": "-",
+                    "Image Tag": "-",
+                    "Status": "No containers found",
+                }
+            )
+            continue
+
+        for container_spec in containers:
+            image = container_spec.image or ""
+            rows.append(
+                {
+                    "Namespace": namespace,
+                    "Deployment": deployment_name,
+                    "Container": container_spec.name or "-",
+                    "Image": image,
+                    "Image Tag": _extract_image_tag(image),
+                    "Status": "OK",
+                }
+            )
+
+    if not rows:
+        rows.append(
+            {
+                "Namespace": "-",
+                "Deployment": "-",
+                "Container": "-",
+                "Image": "-",
+                "Image Tag": "-",
+                "Status": "No deployments found",
+            }
+        )
+
+    return rows
+
+
 def build_execution_report(db: Session, execution_run_id: int, reports_dir: str) -> tuple[ExecutionRun | None, Path]:
-    run = db.query(ExecutionRun).filter(ExecutionRun.id == execution_run_id).first()
+    run = (
+        db.query(ExecutionRun)
+        .filter(ExecutionRun.id == execution_run_id)
+        .order_by(ExecutionRun.id.asc())
+        .first()
+    )
     if not run:
         return None, Path()
 
@@ -54,6 +140,7 @@ def build_execution_report(db: Session, execution_run_id: int, reports_dir: str)
 
         rows.append(
             {
+                "Execution Description": run.description,
                 "Test Case Name": test_case_name,
                 "Status": result.status,
                 "Error Category": _derive_error_category(result),
@@ -68,9 +155,10 @@ def build_execution_report(db: Session, execution_run_id: int, reports_dir: str)
     report_dir_path.mkdir(parents=True, exist_ok=True)
     report_path = report_dir_path / f"execution_run_{execution_run_id}.xlsx"
 
-    df = pd.DataFrame(
+    results_df = pd.DataFrame(
         rows,
         columns=[
+            "Execution Description",
             "Test Case Name",
             "Status",
             "Error Category",
@@ -80,6 +168,14 @@ def build_execution_report(db: Session, execution_run_id: int, reports_dir: str)
             "Execution Time",
         ],
     )
-    df.to_excel(report_path, index=False, engine="openpyxl")
+    deployment_rows = _collect_deployment_snapshot_rows()
+    deployment_df = pd.DataFrame(
+        deployment_rows,
+        columns=["Namespace", "Deployment", "Container", "Image", "Image Tag", "Status"],
+    )
+
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        results_df.to_excel(writer, sheet_name="Execution Results", index=False)
+        deployment_df.to_excel(writer, sheet_name="Deployment Snapshot", index=False)
 
     return run, report_path

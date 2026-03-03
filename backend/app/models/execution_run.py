@@ -10,6 +10,9 @@ class ExecutionRun(Base):
     __tablename__ = "execution_runs"
 
     id = Column(Integer, primary_key=True, index=True)
+    description = Column(String(1024), nullable=False, default="")
+    trigger_type = Column(String(32), nullable=False, default="MANUAL")
+    scheduled_execution_id = Column(Integer, nullable=True, index=True)
     status = Column(String(32), nullable=False, default="RUNNING")
     requested_test_case_ids = Column(JSON, nullable=False, default=list)
     total_tests = Column(Integer, nullable=False, default=0)

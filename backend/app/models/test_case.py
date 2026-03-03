@@ -9,6 +9,7 @@ class TestCase(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), nullable=False)
+    category_id = Column(Integer, ForeignKey("test_case_categories.id"), nullable=False, index=True)
     api_endpoint_id = Column(Integer, ForeignKey("api_endpoints.id"), nullable=False, index=True)
     request_json_path = Column(String(2048), nullable=False)
     truth_json_path = Column(String(2048), nullable=False)
@@ -17,4 +18,5 @@ class TestCase(Base):
     is_active = Column(Boolean, nullable=False, default=True)
 
     api_endpoint = relationship("APIEndpoint", back_populates="test_cases")
+    category = relationship("TestCaseCategory", back_populates="test_cases")
     test_results = relationship("TestResult", back_populates="test_case", cascade="all, delete-orphan")

@@ -9,6 +9,7 @@ const defaultMetrics = {
   overall_success_rate: 0,
   total_runs: 0,
   recent_activity: [],
+  scheduled_runs: [],
 };
 
 function MetricCard({ title, value }) {
@@ -119,6 +120,59 @@ function DashboardPage() {
                   <td className="px-4 py-3 text-sm text-slate-700">{item.status}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{item.duration_ms ?? "-"} ms</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{formatDate(item.created_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="mt-6 rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 px-4 py-3">
+          <h2 className="text-lg font-semibold text-slate-900">Scheduled Runs</h2>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-slate-200">
+            <thead className="bg-slate-50">
+              <tr>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">ID</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Type</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Mode</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Description</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Tests</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Next Run</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Last Executed</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Last Run ID</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {metrics.scheduled_runs.length === 0 && (
+                <tr>
+                  <td className="px-4 py-6 text-sm text-slate-500" colSpan={9}>
+                    No scheduled executions configured.
+                  </td>
+                </tr>
+              )}
+
+              {metrics.scheduled_runs.map((item) => (
+                <tr key={item.id} className="hover:bg-slate-50">
+                  <td className="px-4 py-3 text-sm text-slate-700">{item.id}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">
+                    {item.schedule_type === "DAILY"
+                      ? "Everyday"
+                      : item.schedule_type === "EVERY_N_DAYS"
+                        ? `Every ${item.interval_days} day(s)`
+                        : "Once"}
+                  </td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{item.execution_mode}</td>
+                  <td className="px-4 py-3 text-sm text-slate-800">{item.description}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{item.test_case_count}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{formatDate(item.next_run_at)}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{formatDate(item.last_executed_at)}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{item.last_execution_run_id ?? "-"}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{item.is_active ? "Active" : "Completed"}</td>
                 </tr>
               ))}
             </tbody>

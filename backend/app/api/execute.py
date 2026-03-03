@@ -15,9 +15,15 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.execution_run import ExecutionRun
+from app.models.scheduled_execution import ScheduledExecution
 from app.models.test_case import TestCase
 from app.models.test_result import TestResult
-from app.schemas.execution import ExecuteRequest, ExecuteResponse
+from app.schemas.execution import (
+    ClientExecuteCompleteRequest,
+    ClientExecuteStartResponse,
+    ExecuteRequest,
+    ExecuteResponse,
+)
 
 router = APIRouter()
 logger = logging.getLogger("ocr-testing-platform.execute")
@@ -453,12 +459,152 @@ async def _execute_single_test(case_snapshot: dict[str, Any], client: httpx.Asyn
     }
 
 
-@router.post("/execute", response_model=ExecuteResponse)
-async def execute_test_cases(payload: ExecuteRequest, db: Session = Depends(get_db)):
-    logger.info("Execution requested for %s test case ids", len(payload.test_case_ids))
-    requested_ids = list(dict.fromkeys(payload.test_case_ids))
+async def _evaluate_client_result(
+    case_snapshot: dict[str, Any],
+    provided_result: dict[str, Any] | None,
+    client: httpx.AsyncClient,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    duration_ms = (provided_result or {}).get("duration_ms")
+
+    if not provided_result:
+        return {
+            "test_case_id": case_snapshot["id"],
+            "api_endpoint_id": case_snapshot["api_endpoint_id"],
+            "status": "ERROR",
+            "http_status_code": None,
+            "error_message": "Client did not submit execution result for selected test case",
+            "mismatches": [],
+            "response_payload": None,
+            "duration_ms": duration_ms,
+        }
+
+    if provided_result.get("error_message"):
+        return {
+            "test_case_id": case_snapshot["id"],
+            "api_endpoint_id": case_snapshot["api_endpoint_id"],
+            "status": "ERROR",
+            "http_status_code": provided_result.get("http_status_code"),
+            "error_message": provided_result.get("error_message"),
+            "mismatches": [],
+            "response_payload": None,
+            "duration_ms": duration_ms,
+        }
+
+    http_status_code = provided_result.get("http_status_code")
+    if http_status_code is not None and http_status_code >= 400:
+        return {
+            "test_case_id": case_snapshot["id"],
+            "api_endpoint_id": case_snapshot["api_endpoint_id"],
+            "status": "FAILED",
+            "http_status_code": http_status_code,
+            "error_message": f"HTTP {http_status_code}",
+            "mismatches": [],
+            "response_payload": None,
+            "duration_ms": duration_ms,
+        }
+
+    actual_payload = provided_result.get("response_payload")
+    if not isinstance(actual_payload, dict):
+        return {
+            "test_case_id": case_snapshot["id"],
+            "api_endpoint_id": case_snapshot["api_endpoint_id"],
+            "status": "FAILED",
+            "http_status_code": http_status_code,
+            "error_message": "Response is not valid JSON object",
+            "mismatches": [],
+            "response_payload": None,
+            "duration_ms": duration_ms,
+        }
+
+    try:
+        truth_json = await _read_json_file(case_snapshot["truth_json_path"])
+    except (FileNotFoundError, json.JSONDecodeError, OSError) as exc:
+        return {
+            "test_case_id": case_snapshot["id"],
+            "api_endpoint_id": case_snapshot["api_endpoint_id"],
+            "status": "ERROR",
+            "http_status_code": http_status_code,
+            "error_message": f"Failed reading truth file: {exc}",
+            "mismatches": [],
+            "response_payload": actual_payload,
+            "duration_ms": duration_ms or int((time.perf_counter() - started) * 1000),
+        }
+
+    mismatches: list[dict[str, Any]] = []
+    for path in case_snapshot.get("validation_rules") or []:
+        expected_ok, expected_value = _extract_by_path(truth_json, path)
+        actual_ok, actual_value = _extract_by_path(actual_payload, path)
+
+        if not expected_ok:
+            mismatches.append(
+                {
+                    "path": path,
+                    "reason": "missing_in_truth",
+                    "expected": None,
+                    "actual": actual_value if actual_ok else None,
+                }
+            )
+            continue
+
+        if not actual_ok:
+            mismatches.append(
+                {
+                    "path": path,
+                    "reason": "missing_in_response",
+                    "expected": expected_value,
+                    "actual": None,
+                }
+            )
+            continue
+
+        if expected_value != actual_value:
+            mismatches.append(
+                {
+                    "path": path,
+                    "reason": "value_mismatch",
+                    "expected": expected_value,
+                    "actual": actual_value,
+                }
+            )
+
+    custom_special_case_mismatches = await _evaluate_custom_special_cases(
+        actual_payload,
+        case_snapshot.get("special_cases") or {},
+        case_snapshot["id"],
+        client,
+    )
+    mismatches.extend(custom_special_case_mismatches)
+    status = "PASSED" if not mismatches else "FAILED"
+
+    return {
+        "test_case_id": case_snapshot["id"],
+        "api_endpoint_id": case_snapshot["api_endpoint_id"],
+        "status": status,
+        "http_status_code": http_status_code,
+        "error_message": None,
+        "mismatches": mismatches,
+        "response_payload": actual_payload,
+        "duration_ms": duration_ms or int((time.perf_counter() - started) * 1000),
+    }
+
+
+async def execute_test_cases_internal(
+    db: Session,
+    test_case_ids: list[int],
+    description: str,
+    *,
+    trigger_type: str = "MANUAL",
+    scheduled_execution_id: int | None = None,
+) -> dict[str, Any]:
+    logger.info("Execution requested for %s test case ids", len(test_case_ids))
+    requested_ids = list(dict.fromkeys(test_case_ids))
+    normalized_description = description.strip()
 
     run = ExecutionRun(
+        description=normalized_description,
+        trigger_type=trigger_type,
+        scheduled_execution_id=scheduled_execution_id,
         status="RUNNING",
         requested_test_case_ids=requested_ids,
         total_tests=len(requested_ids),
@@ -473,6 +619,7 @@ async def execute_test_cases(payload: ExecuteRequest, db: Session = Depends(get_
         db.query(TestCase)
         .options(joinedload(TestCase.api_endpoint))
         .filter(TestCase.id.in_(requested_ids), TestCase.is_active.is_(True))
+        .order_by(TestCase.id.asc())
         .all()
     )
 
@@ -595,6 +742,217 @@ async def execute_test_cases(payload: ExecuteRequest, db: Session = Depends(get_
     if missing_ids:
         db.add_all(db_results[len(execution_results) :])
         db.commit()
+
+    return {
+        "execution_run_id": run.id,
+        "status": run.status,
+        "total_tests": run.total_tests,
+        "passed_tests": run.passed_tests,
+        "failed_tests": run.failed_tests,
+        "results": response_results,
+    }
+
+
+@router.post("/execute", response_model=ExecuteResponse)
+async def execute_test_cases(payload: ExecuteRequest, db: Session = Depends(get_db)):
+    return await execute_test_cases_internal(
+        db,
+        payload.test_case_ids,
+        payload.description,
+        trigger_type="MANUAL",
+    )
+
+
+@router.post("/execute/client/start", response_model=ClientExecuteStartResponse)
+async def start_client_side_execution(payload: ExecuteRequest, db: Session = Depends(get_db)):
+    requested_ids = list(dict.fromkeys(payload.test_case_ids))
+    if payload.scheduled_execution_id is not None:
+        schedule = (
+            db.query(ScheduledExecution)
+            .filter(ScheduledExecution.id == payload.scheduled_execution_id)
+            .order_by(ScheduledExecution.id.asc())
+            .first()
+        )
+        if not schedule:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scheduled execution not found")
+    run = ExecutionRun(
+        description=payload.description.strip(),
+        trigger_type="SCHEDULED_BROWSER" if payload.scheduled_execution_id else "MANUAL_CLIENT",
+        scheduled_execution_id=payload.scheduled_execution_id,
+        status="RUNNING",
+        requested_test_case_ids=requested_ids,
+        total_tests=len(requested_ids),
+        passed_tests=0,
+        failed_tests=0,
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    test_cases = (
+        db.query(TestCase)
+        .options(joinedload(TestCase.api_endpoint))
+        .filter(TestCase.id.in_(requested_ids), TestCase.is_active.is_(True))
+        .order_by(TestCase.id.asc())
+        .all()
+    )
+    case_by_id = {case.id: case for case in test_cases}
+    missing_ids = [case_id for case_id in requested_ids if case_id not in case_by_id]
+
+    prepared_cases: list[dict[str, Any]] = []
+    for case_id in requested_ids:
+        case = case_by_id.get(case_id)
+        if not case:
+            continue
+
+        try:
+            request_payload = await _read_json_file(case.request_json_path)
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            missing_ids.append(case_id)
+            continue
+
+        if not isinstance(request_payload, dict):
+            missing_ids.append(case_id)
+            continue
+
+        prepared_cases.append(
+            {
+                "test_case_id": case.id,
+                "api_endpoint_id": case.api_endpoint_id,
+                "url": case.api_endpoint.url,
+                "method": case.api_endpoint.method.upper(),
+                "headers": case.api_endpoint.headers or {},
+                "request_payload": request_payload,
+            }
+        )
+
+    return {
+        "execution_run_id": run.id,
+        "test_cases": prepared_cases,
+        "missing_test_case_ids": sorted(set(missing_ids)),
+    }
+
+
+@router.post("/execute/client/complete", response_model=ExecuteResponse)
+async def complete_client_side_execution(payload: ClientExecuteCompleteRequest, db: Session = Depends(get_db)):
+    run = (
+        db.query(ExecutionRun)
+        .filter(ExecutionRun.id == payload.execution_run_id)
+        .order_by(ExecutionRun.id.asc())
+        .first()
+    )
+    if not run:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execution run not found")
+    if run.status != "RUNNING":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Execution run is not in RUNNING state")
+
+    requested_ids = list(dict.fromkeys(run.requested_test_case_ids or []))
+    test_cases = (
+        db.query(TestCase)
+        .options(joinedload(TestCase.api_endpoint))
+        .filter(TestCase.id.in_(requested_ids), TestCase.is_active.is_(True))
+        .order_by(TestCase.id.asc())
+        .all()
+    )
+    case_by_id = {case.id: case for case in test_cases}
+    missing_ids = [case_id for case_id in requested_ids if case_id not in case_by_id]
+
+    provided_result_map: dict[int, dict[str, Any]] = {}
+    for item in payload.results:
+        provided_result_map[item.test_case_id] = item.model_dump()
+
+    snapshots: list[dict[str, Any]] = []
+    for case_id in requested_ids:
+        case = case_by_id.get(case_id)
+        if not case:
+            continue
+        snapshots.append(
+            {
+                "id": case.id,
+                "name": case.name,
+                "api_endpoint_id": case.api_endpoint_id,
+                "request_json_path": case.request_json_path,
+                "truth_json_path": case.truth_json_path,
+                "validation_rules": case.validation_rules or [],
+                "special_cases": case.special_cases or {},
+            }
+        )
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
+        execution_results = await asyncio.gather(
+            *[
+                _evaluate_client_result(snapshot, provided_result_map.get(snapshot["id"]), client)
+                for snapshot in snapshots
+            ]
+        )
+
+    db_results: list[TestResult] = []
+    for result in execution_results:
+        db_results.append(
+            TestResult(
+                execution_run_id=run.id,
+                test_case_id=result["test_case_id"],
+                api_endpoint_id=result["api_endpoint_id"],
+                status=result["status"],
+                http_status_code=result["http_status_code"],
+                error_message=result["error_message"],
+                mismatches=result["mismatches"],
+                response_payload=result["response_payload"],
+                duration_ms=result["duration_ms"],
+            )
+        )
+
+    response_results = [
+        {
+            "test_case_id": result["test_case_id"],
+            "api_endpoint_id": result["api_endpoint_id"],
+            "status": result["status"],
+            "http_status_code": result["http_status_code"],
+            "error_message": result["error_message"],
+            "mismatches": result["mismatches"],
+            "duration_ms": result["duration_ms"],
+        }
+        for result in execution_results
+    ]
+
+    for missing_id in missing_ids:
+        db_results.append(
+            TestResult(
+                execution_run_id=run.id,
+                test_case_id=None,
+                api_endpoint_id=None,
+                status="ERROR",
+                http_status_code=None,
+                error_message=f"Selected test case ID {missing_id} not found or inactive",
+                mismatches=[],
+                response_payload=None,
+                duration_ms=None,
+            )
+        )
+        response_results.append(
+            {
+                "test_case_id": missing_id,
+                "api_endpoint_id": None,
+                "status": "ERROR",
+                "http_status_code": None,
+                "error_message": "Test case not found or inactive",
+                "mismatches": [],
+                "duration_ms": None,
+            }
+        )
+
+    if db_results:
+        db.add_all(db_results)
+
+    passed_tests = sum(1 for result in response_results if result["status"] == "PASSED")
+    failed_tests = len(requested_ids) - passed_tests
+    run.status = "COMPLETED"
+    run.passed_tests = passed_tests
+    run.failed_tests = failed_tests
+    run.completed_at = datetime.utcnow()
+    db.add(run)
+    db.commit()
+    db.refresh(run)
 
     return {
         "execution_run_id": run.id,

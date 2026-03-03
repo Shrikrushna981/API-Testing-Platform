@@ -24,6 +24,8 @@ spec:
           envFrom:
             - configMapRef:
                 name: test-config
+            - secretRef:
+                name: schedule-browser-runner-secret
           readinessProbe:
             httpGet:
               path: /health

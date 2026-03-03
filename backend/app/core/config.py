@@ -24,6 +24,7 @@ class Settings:
     FILESTORE_DIR: str = os.getenv("FILESTORE_DIR", "/mnt/filestore/payloads")
     REPORTS_DIR: str = os.getenv("REPORTS_DIR", "/mnt/filestore/reports")
     OCR_RAW_TEXT_API_URL: str = os.getenv("OCR_RAW_TEXT_API_URL", "http://localhost:8001/raw-text-extraction")
+    SCHEDULE_RUNNER_TOKEN: str = os.getenv("SCHEDULE_RUNNER_TOKEN", "")
 
     # Optional direct os.environ access point if needed in other modules.
     ENV = os.environ

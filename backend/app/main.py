@@ -1,5 +1,7 @@
 import logging
 import time
+from contextlib import suppress
+import asyncio
 
 from fastapi import FastAPI
 from fastapi import Request
@@ -10,11 +12,14 @@ from app.api.bulk_testing import router as bulk_testing_router
 from app.api.dashboard import router as dashboard_router
 from app.api.execute import router as execution_router
 from app.api.execution_runs import router as execution_runs_router
+from app.api.scheduled_executions import router as scheduled_executions_router
 from app.api.v1.api import api_router
 from app.core.config import settings
 from app.db.base import Base
 from app.db.session import engine
-from app.models import api_endpoint, execution_run, test_case, test_result  # noqa: F401
+from app.db.session import SessionLocal
+from app.models import api_endpoint, execution_run, scheduled_execution, test_case, test_case_category, test_result  # noqa: F401
+from app.services.scheduled_runner import process_due_schedules
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,6 +28,7 @@ logging.basicConfig(
 logger = logging.getLogger("ocr-testing-platform")
 
 app = FastAPI(title=settings.APP_NAME)
+app.state.scheduler_task = None
 
 app.add_middleware(
     CORSMiddleware,
@@ -38,6 +44,28 @@ def on_startup() -> None:
     logger.info("Application startup initiated")
     Base.metadata.create_all(bind=engine)
     logger.info("Database metadata ensured")
+    app.state.scheduler_task = asyncio.create_task(_scheduled_worker())
+
+
+@app.on_event("shutdown")
+async def on_shutdown() -> None:
+    task = app.state.scheduler_task
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+async def _scheduled_worker() -> None:
+    while True:
+        await asyncio.sleep(30)
+        db = SessionLocal()
+        try:
+            await process_due_schedules(db)
+        except Exception:
+            logger.exception("Scheduled execution worker failed")
+        finally:
+            db.close()
 
 
 @app.middleware("http")
@@ -71,6 +99,7 @@ def health_check():
 
 
 app.include_router(execution_router, prefix=settings.API_BASE_PREFIX, tags=["Execution"])
+app.include_router(scheduled_executions_router, prefix=settings.API_BASE_PREFIX, tags=["Scheduled Executions"])
 app.include_router(execution_runs_router, prefix=settings.API_BASE_PREFIX, tags=["Execution Results"])
 app.include_router(dashboard_router, prefix=settings.API_BASE_PREFIX, tags=["Dashboard"])
 app.include_router(bulk_testing_router, prefix=settings.API_BASE_PREFIX, tags=["Bulk Testing"])

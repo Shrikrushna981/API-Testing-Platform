@@ -27,7 +27,7 @@ def _normalize_server(server: str) -> str:
 def _build_odbc_connect_string() -> str:
     conn_str = (
         f"DRIVER={{{settings.MSSQL_DRIVER}}};"
-        f"SERVER={_normalize_server(settings.MSSQL_SERVER)};"
+        f"SERVER={settings.MSSQL_SERVER};"
         f"DATABASE={settings.MSSQL_DATABASE};"
         f"UID={settings.MSSQL_USERNAME};"
         f"PWD={settings.MSSQL_PASSWORD};"

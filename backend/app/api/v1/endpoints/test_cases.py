@@ -5,10 +5,12 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
-from app.crud.test_case import create_test_case, list_test_cases
+from app.crud.test_case import create_test_case, get_or_create_category, list_categories, list_test_cases
 from app.db.session import get_db
 from app.models.api_endpoint import APIEndpoint
-from app.schemas.test_case import TestCaseRead, UploadResponse
+from app.models.test_case import TestCase
+from app.models.test_case_category import TestCaseCategory
+from app.schemas.test_case import TestCaseCategoryRead, TestCaseRead, UploadResponse
 from app.core.config import settings
 
 router = APIRouter()
@@ -42,7 +44,9 @@ def _save_upload(file: UploadFile, prefix: str, payload_dir: Path) -> str:
 
 @router.post("/", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)
 def create_test_case_with_uploads(
-    name: str = Form(...),
+    name: str = Form(""),
+    category_id: int | None = Form(None),
+    category_name: str | None = Form(None),
     api_endpoint_id: int = Form(...),
     validation_rules: str = Form("[]"),
     special_cases: str = Form("{}"),
@@ -50,9 +54,33 @@ def create_test_case_with_uploads(
     truth_json: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    endpoint = db.query(APIEndpoint).filter(APIEndpoint.id == api_endpoint_id).first()
+    endpoint = (
+        db.query(APIEndpoint)
+        .filter(APIEndpoint.id == api_endpoint_id)
+        .order_by(APIEndpoint.id.asc())
+        .first()
+    )
     if not endpoint:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API endpoint not found")
+
+    normalized_category_name = (category_name or "").strip()
+    if category_id is None and not normalized_category_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Either category_id or category_name is required",
+        )
+
+    if normalized_category_name:
+        category = get_or_create_category(db, name=normalized_category_name)
+    else:
+        category = (
+            db.query(TestCaseCategory)
+            .filter(TestCaseCategory.id == category_id)
+            .order_by(TestCaseCategory.id.asc())
+            .first()
+        )
+        if not category:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test case category not found")
 
     _validate_json_file(request_json, "request_json")
     _validate_json_file(truth_json, "truth_json")
@@ -72,9 +100,15 @@ def create_test_case_with_uploads(
     request_path = _save_upload(request_json, "request", payload_dir)
     truth_path = _save_upload(truth_json, "truth", payload_dir)
 
+    generated_name = name.strip()
+    if not generated_name:
+        existing_count = db.query(TestCase).filter(TestCase.category_id == category.id).count()
+        generated_name = f"{category.name} - Case {existing_count + 1}"
+
     test_case = create_test_case(
         db,
-        name=name,
+        name=generated_name,
+        category_id=category.id,
         api_endpoint_id=api_endpoint_id,
         request_json_path=request_path,
         truth_json_path=truth_path,
@@ -83,7 +117,18 @@ def create_test_case_with_uploads(
     )
 
     return {
-        "test_case": test_case,
+        "test_case": {
+            "id": test_case.id,
+            "name": test_case.name,
+            "category_id": category.id,
+            "category_name": category.name,
+            "api_endpoint_id": test_case.api_endpoint_id,
+            "request_json_path": test_case.request_json_path,
+            "truth_json_path": test_case.truth_json_path,
+            "validation_rules": test_case.validation_rules or [],
+            "special_cases": test_case.special_cases or {},
+            "is_active": test_case.is_active,
+        },
         "meta": {
             "api_endpoint_name": endpoint.name,
             "validation_rule_count": len(parsed_rules),
@@ -93,4 +138,24 @@ def create_test_case_with_uploads(
 
 @router.get("/", response_model=list[TestCaseRead])
 def read_test_cases(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    return list_test_cases(db, skip=skip, limit=limit)
+    cases = list_test_cases(db, skip=skip, limit=limit)
+    return [
+        {
+            "id": test_case.id,
+            "name": test_case.name,
+            "category_id": test_case.category_id,
+            "category_name": test_case.category.name if test_case.category else "Uncategorized",
+            "api_endpoint_id": test_case.api_endpoint_id,
+            "request_json_path": test_case.request_json_path,
+            "truth_json_path": test_case.truth_json_path,
+            "validation_rules": test_case.validation_rules or [],
+            "special_cases": test_case.special_cases or {},
+            "is_active": test_case.is_active,
+        }
+        for test_case in cases
+    ]
+
+
+@router.get("/categories", response_model=list[TestCaseCategoryRead])
+def read_test_case_categories(db: Session = Depends(get_db)):
+    return list_categories(db)
