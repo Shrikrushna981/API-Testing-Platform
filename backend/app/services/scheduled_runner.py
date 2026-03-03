@@ -50,7 +50,7 @@ async def process_due_schedules(db: Session) -> None:
     due_schedules = (
         db.query(ScheduledExecution)
         .filter(
-            ScheduledExecution.is_active.is_(True),
+            ScheduledExecution.is_active == True,
             ScheduledExecution.execution_mode == "SERVER",
             ScheduledExecution.next_run_at.is_not(None),
             ScheduledExecution.next_run_at <= now,

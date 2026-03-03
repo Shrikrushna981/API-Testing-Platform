@@ -618,7 +618,7 @@ async def execute_test_cases_internal(
     test_cases = (
         db.query(TestCase)
         .options(joinedload(TestCase.api_endpoint))
-        .filter(TestCase.id.in_(requested_ids), TestCase.is_active.is_(True))
+        .filter(TestCase.id.in_(requested_ids), TestCase.is_active == True)
         .order_by(TestCase.id.asc())
         .all()
     )
@@ -787,7 +787,7 @@ async def start_client_side_execution(payload: ExecuteRequest, db: Session = Dep
     test_cases = (
         db.query(TestCase)
         .options(joinedload(TestCase.api_endpoint))
-        .filter(TestCase.id.in_(requested_ids), TestCase.is_active.is_(True))
+        .filter(TestCase.id.in_(requested_ids), TestCase.is_active == True)
         .order_by(TestCase.id.asc())
         .all()
     )
@@ -840,7 +840,7 @@ async def complete_client_side_execution(payload: ClientExecuteCompleteRequest, 
     test_cases = (
         db.query(TestCase)
         .options(joinedload(TestCase.api_endpoint))
-        .filter(TestCase.id.in_(requested_ids), TestCase.is_active.is_(True))
+        .filter(TestCase.id.in_(requested_ids), TestCase.is_active == True)
         .order_by(TestCase.id.asc())
         .all()
     )

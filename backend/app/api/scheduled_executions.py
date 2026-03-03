@@ -54,7 +54,7 @@ def create_schedule(payload: ScheduledExecutionCreate, db: Session = Depends(get
 
     existing = (
         db.query(TestCase.id)
-        .filter(TestCase.id.in_(payload.test_case_ids), TestCase.is_active.is_(True))
+        .filter(TestCase.id.in_(payload.test_case_ids), TestCase.is_active == True)
         .order_by(TestCase.id.asc())
         .all()
     )
@@ -106,7 +106,7 @@ def claim_due_browser_schedules(
     due = (
         db.query(ScheduledExecution)
         .filter(
-            ScheduledExecution.is_active.is_(True),
+            ScheduledExecution.is_active == True,
             ScheduledExecution.execution_mode == "BROWSER",
             ScheduledExecution.next_run_at.is_not(None),
             ScheduledExecution.next_run_at <= now,
