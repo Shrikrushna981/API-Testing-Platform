@@ -111,12 +111,7 @@ def _collect_deployment_snapshot_rows() -> list[dict]:
 
 
 def build_execution_report(db: Session, execution_run_id: int, reports_dir: str) -> tuple[ExecutionRun | None, Path]:
-    run = (
-        db.query(ExecutionRun)
-        .filter(ExecutionRun.id == execution_run_id)
-        .order_by(ExecutionRun.id.asc())
-        .first()
-    )
+    run = db.get(ExecutionRun, execution_run_id)
     if not run:
         return None, Path()
 

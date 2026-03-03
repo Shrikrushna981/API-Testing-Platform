@@ -54,12 +54,7 @@ def create_test_case_with_uploads(
     truth_json: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    endpoint = (
-        db.query(APIEndpoint)
-        .filter(APIEndpoint.id == api_endpoint_id)
-        .order_by(APIEndpoint.id.asc())
-        .first()
-    )
+    endpoint = db.get(APIEndpoint, api_endpoint_id)
     if not endpoint:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API endpoint not found")
 
@@ -73,12 +68,7 @@ def create_test_case_with_uploads(
     if normalized_category_name:
         category = get_or_create_category(db, name=normalized_category_name)
     else:
-        category = (
-            db.query(TestCaseCategory)
-            .filter(TestCaseCategory.id == category_id)
-            .order_by(TestCaseCategory.id.asc())
-            .first()
-        )
+        category = db.get(TestCaseCategory, category_id)
         if not category:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test case category not found")
 

@@ -135,12 +135,7 @@ def finalize_browser_schedule(
     db: Session = Depends(get_db),
 ):
     _require_runner_token(x_schedule_runner_token)
-    schedule = (
-        db.query(ScheduledExecution)
-        .filter(ScheduledExecution.id == schedule_id)
-        .order_by(ScheduledExecution.id.asc())
-        .first()
-    )
+    schedule = db.get(ScheduledExecution, schedule_id)
     if not schedule:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
 

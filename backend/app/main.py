@@ -17,6 +17,7 @@ from app.api.v1.api import api_router
 from app.core.config import settings
 from app.db.base import Base
 from app.db.session import engine
+from sqlalchemy import text
 from app.db.session import SessionLocal
 from app.models import api_endpoint, execution_run, scheduled_execution, test_case, test_case_category, test_result  # noqa: F401
 from app.services.scheduled_runner import process_due_schedules
@@ -39,10 +40,42 @@ app.add_middleware(
 )
 
 
+def _apply_sqlserver_compat_migrations() -> None:
+    # Compatibility guard: if DB was not upgraded via db.sql, add missing columns used by current code.
+    statements = [
+        """
+        IF COL_LENGTH('dbo.execution_runs', 'description') IS NULL
+        BEGIN
+            ALTER TABLE dbo.execution_runs
+            ADD description NVARCHAR(1024) NOT NULL CONSTRAINT DF_execution_runs_description DEFAULT N'';
+        END
+        """,
+        """
+        IF COL_LENGTH('dbo.execution_runs', 'trigger_type') IS NULL
+        BEGIN
+            ALTER TABLE dbo.execution_runs
+            ADD trigger_type NVARCHAR(32) NOT NULL CONSTRAINT DF_execution_runs_trigger_type DEFAULT N'MANUAL';
+        END
+        """,
+        """
+        IF COL_LENGTH('dbo.execution_runs', 'scheduled_execution_id') IS NULL
+        BEGIN
+            ALTER TABLE dbo.execution_runs
+            ADD scheduled_execution_id INT NULL;
+        END
+        """,
+    ]
+
+    with engine.begin() as conn:
+        for statement in statements:
+            conn.execute(text(statement))
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     logger.info("Application startup initiated")
     Base.metadata.create_all(bind=engine)
+    _apply_sqlserver_compat_migrations()
     logger.info("Database metadata ensured")
     app.state.scheduler_task = asyncio.create_task(_scheduled_worker())
 

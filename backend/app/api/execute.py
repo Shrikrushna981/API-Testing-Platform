@@ -767,12 +767,7 @@ async def execute_test_cases(payload: ExecuteRequest, db: Session = Depends(get_
 async def start_client_side_execution(payload: ExecuteRequest, db: Session = Depends(get_db)):
     requested_ids = list(dict.fromkeys(payload.test_case_ids))
     if payload.scheduled_execution_id is not None:
-        schedule = (
-            db.query(ScheduledExecution)
-            .filter(ScheduledExecution.id == payload.scheduled_execution_id)
-            .order_by(ScheduledExecution.id.asc())
-            .first()
-        )
+        schedule = db.get(ScheduledExecution, payload.scheduled_execution_id)
         if not schedule:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scheduled execution not found")
     run = ExecutionRun(
@@ -835,12 +830,7 @@ async def start_client_side_execution(payload: ExecuteRequest, db: Session = Dep
 
 @router.post("/execute/client/complete", response_model=ExecuteResponse)
 async def complete_client_side_execution(payload: ClientExecuteCompleteRequest, db: Session = Depends(get_db)):
-    run = (
-        db.query(ExecutionRun)
-        .filter(ExecutionRun.id == payload.execution_run_id)
-        .order_by(ExecutionRun.id.asc())
-        .first()
-    )
+    run = db.get(ExecutionRun, payload.execution_run_id)
     if not run:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execution run not found")
     if run.status != "RUNNING":

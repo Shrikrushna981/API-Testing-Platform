@@ -6,12 +6,13 @@ from app.models.test_case_category import TestCaseCategory
 
 def get_or_create_category(db: Session, *, name: str) -> TestCaseCategory:
     normalized = name.strip()
-    category = (
+    matches = (
         db.query(TestCaseCategory)
         .filter(TestCaseCategory.name == normalized)
         .order_by(TestCaseCategory.id.asc())
-        .first()
+        .all()
     )
+    category = matches[0] if matches else None
     if category:
         return category
 

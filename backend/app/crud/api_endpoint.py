@@ -22,7 +22,7 @@ def list_api_endpoints(db: Session, skip: int = 0, limit: int = 100) -> list[API
 
 
 def get_api_endpoint(db: Session, endpoint_id: int) -> APIEndpoint | None:
-    return db.query(APIEndpoint).filter(APIEndpoint.id == endpoint_id).order_by(APIEndpoint.id.asc()).first()
+    return db.get(APIEndpoint, endpoint_id)
 
 
 def update_api_endpoint(db: Session, endpoint: APIEndpoint, payload: APIEndpointUpdate) -> APIEndpoint:
