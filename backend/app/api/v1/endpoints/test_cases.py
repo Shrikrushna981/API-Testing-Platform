@@ -3,6 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.crud.test_case import create_test_case, get_or_create_category, list_categories, list_test_cases
@@ -10,7 +11,7 @@ from app.db.session import get_db
 from app.models.api_endpoint import APIEndpoint
 from app.models.test_case import TestCase
 from app.models.test_case_category import TestCaseCategory
-from app.schemas.test_case import TestCaseCategoryRead, TestCaseRead, UploadResponse
+from app.schemas.test_case import TestCaseCategoryRead, TestCaseRead, TestCaseUpdate, UploadResponse
 from app.core.config import settings
 
 router = APIRouter()
@@ -40,6 +41,21 @@ def _save_upload(file: UploadFile, prefix: str, payload_dir: Path) -> str:
     content = file.file.read()
     destination.write_bytes(content)
     return str(destination)
+
+
+def _serialize_test_case(test_case: TestCase) -> dict:
+    return {
+        "id": test_case.id,
+        "name": test_case.name,
+        "category_id": test_case.category_id,
+        "category_name": test_case.category.name if test_case.category else "Uncategorized",
+        "api_endpoint_id": test_case.api_endpoint_id,
+        "request_json_path": test_case.request_json_path,
+        "truth_json_path": test_case.truth_json_path,
+        "validation_rules": test_case.validation_rules or [],
+        "special_cases": test_case.special_cases or {},
+        "is_active": test_case.is_active,
+    }
 
 
 @router.post("/", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)
@@ -107,18 +123,7 @@ def create_test_case_with_uploads(
     )
 
     return {
-        "test_case": {
-            "id": test_case.id,
-            "name": test_case.name,
-            "category_id": category.id,
-            "category_name": category.name,
-            "api_endpoint_id": test_case.api_endpoint_id,
-            "request_json_path": test_case.request_json_path,
-            "truth_json_path": test_case.truth_json_path,
-            "validation_rules": test_case.validation_rules or [],
-            "special_cases": test_case.special_cases or {},
-            "is_active": test_case.is_active,
-        },
+        "test_case": _serialize_test_case(test_case),
         "meta": {
             "api_endpoint_name": endpoint.name,
             "validation_rule_count": len(parsed_rules),
@@ -129,23 +134,54 @@ def create_test_case_with_uploads(
 @router.get("/", response_model=list[TestCaseRead])
 def read_test_cases(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
     cases = list_test_cases(db, skip=skip, limit=limit)
-    return [
-        {
-            "id": test_case.id,
-            "name": test_case.name,
-            "category_id": test_case.category_id,
-            "category_name": test_case.category.name if test_case.category else "Uncategorized",
-            "api_endpoint_id": test_case.api_endpoint_id,
-            "request_json_path": test_case.request_json_path,
-            "truth_json_path": test_case.truth_json_path,
-            "validation_rules": test_case.validation_rules or [],
-            "special_cases": test_case.special_cases or {},
-            "is_active": test_case.is_active,
-        }
-        for test_case in cases
-    ]
+    return [_serialize_test_case(test_case) for test_case in cases]
 
 
 @router.get("/categories", response_model=list[TestCaseCategoryRead])
 def read_test_case_categories(db: Session = Depends(get_db)):
     return list_categories(db)
+
+
+@router.put("/{test_case_id}", response_model=TestCaseRead)
+def update_test_case(test_case_id: int, payload: TestCaseUpdate, db: Session = Depends(get_db)):
+    test_case = db.get(TestCase, test_case_id)
+    if not test_case:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test case not found")
+
+    endpoint = db.get(APIEndpoint, payload.api_endpoint_id)
+    if not endpoint:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API endpoint not found")
+
+    category = db.get(TestCaseCategory, payload.category_id)
+    if not category:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test case category not found")
+
+    test_case.name = payload.name.strip()
+    test_case.category_id = payload.category_id
+    test_case.api_endpoint_id = payload.api_endpoint_id
+    test_case.validation_rules = payload.validation_rules
+    test_case.special_cases = payload.special_cases
+    test_case.is_active = payload.is_active
+
+    db.add(test_case)
+    db.commit()
+    db.refresh(test_case)
+    return _serialize_test_case(test_case)
+
+
+@router.delete("/{test_case_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_test_case(test_case_id: int, db: Session = Depends(get_db)):
+    test_case = db.get(TestCase, test_case_id)
+    if not test_case:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test case not found")
+
+    try:
+        db.delete(test_case)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Test case cannot be deleted because it has related execution history",
+        ) from None
+    return None

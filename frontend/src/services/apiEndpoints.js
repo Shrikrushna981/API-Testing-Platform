@@ -33,3 +33,38 @@ export async function createAPIEndpoint(payload) {
   return response.json();
 }
 
+export async function updateAPIEndpoint(endpointId, payload) {
+  logger.info("Updating API endpoint", { endpointId });
+  const response = await fetch(`${BASE_URL}/api-endpoints/${endpointId}`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    logger.error("Failed to update API endpoint", { status: response.status, endpointId });
+    const errorText = await response.text();
+    throw new Error(errorText || "Failed to update API endpoint");
+  }
+
+  logger.info("API endpoint updated successfully", { endpointId });
+  return response.json();
+}
+
+export async function deleteAPIEndpoint(endpointId) {
+  logger.info("Deleting API endpoint", { endpointId });
+  const response = await fetch(`${BASE_URL}/api-endpoints/${endpointId}`, {
+    method: "DELETE",
+  });
+
+  if (!response.ok) {
+    logger.error("Failed to delete API endpoint", { status: response.status, endpointId });
+    const errorText = await response.text();
+    throw new Error(errorText || "Failed to delete API endpoint");
+  }
+
+  logger.info("API endpoint deleted successfully", { endpointId });
+}
+

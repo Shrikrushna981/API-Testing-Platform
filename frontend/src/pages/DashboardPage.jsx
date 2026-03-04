@@ -138,7 +138,6 @@ function DashboardPage() {
               <tr>
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">ID</th>
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Type</th>
-                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Mode</th>
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Description</th>
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Tests</th>
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">Next Run</th>
@@ -150,7 +149,7 @@ function DashboardPage() {
             <tbody className="divide-y divide-slate-100">
               {metrics.scheduled_runs.length === 0 && (
                 <tr>
-                  <td className="px-4 py-6 text-sm text-slate-500" colSpan={9}>
+                  <td className="px-4 py-6 text-sm text-slate-500" colSpan={8}>
                     No scheduled executions configured.
                   </td>
                 </tr>
@@ -166,7 +165,6 @@ function DashboardPage() {
                         ? `Every ${item.interval_days} day(s)`
                         : "Once"}
                   </td>
-                  <td className="px-4 py-3 text-sm text-slate-700">{item.execution_mode}</td>
                   <td className="px-4 py-3 text-sm text-slate-800">{item.description}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{item.test_case_count}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{formatDate(item.next_run_at)}</td>

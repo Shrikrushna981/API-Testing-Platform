@@ -90,14 +90,18 @@ function ExecutionResultsPage() {
                   <td className="px-4 py-3 text-sm text-slate-700">{formatDate(run.started_at)}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{formatDate(run.completed_at)}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">
-                    <a
-                      className="inline-flex rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
-                      href={getExecutionReportDownloadUrl(run.id)}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Download Report
-                    </a>
+                    {run.status === "COMPLETED" ? (
+                      <a
+                        className="inline-flex rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
+                        href={getExecutionReportDownloadUrl(run.id)}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Download Report
+                      </a>
+                    ) : (
+                      "-"
+                    )}
                   </td>
                 </tr>
               ))}

@@ -5,9 +5,11 @@ import { fetchAPIEndpoints } from "../services/apiEndpoints";
 import {
   createTestCase,
   createScheduledExecution,
+  deleteTestCase,
   executeTestCases,
   fetchTestCaseCategories,
   fetchTestCases,
+  updateTestCase,
 } from "../services/testCases";
 
 const initialSpecialCases = {
@@ -69,13 +71,14 @@ function TestCasesPage() {
   const [testCases, setTestCases] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [executing, setExecuting] = useState(false);
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showEditForm, setShowEditForm] = useState(false);
+  const [editingTestCaseId, setEditingTestCaseId] = useState(null);
+  const [editingSubmitting, setEditingSubmitting] = useState(false);
   const [selectedCaseIds, setSelectedCaseIds] = useState([]);
   const [executionDescription, setExecutionDescription] = useState("");
   const [showScheduleForm, setShowScheduleForm] = useState(false);
   const [scheduleType, setScheduleType] = useState("DAILY");
-  const [scheduleExecutionMode, setScheduleExecutionMode] = useState("SERVER");
   const [scheduleIntervalDays, setScheduleIntervalDays] = useState("2");
   const [scheduleRunDate, setScheduleRunDate] = useState("");
   const [scheduleRunTime, setScheduleRunTime] = useState("");
@@ -95,6 +98,12 @@ function TestCasesPage() {
   const [specialCases, setSpecialCases] = useState(initialSpecialCases);
   const [pathPickerTarget, setPathPickerTarget] = useState("");
   const [pathPickerMessage, setPathPickerMessage] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editCategoryId, setEditCategoryId] = useState("");
+  const [editApiEndpointId, setEditApiEndpointId] = useState("");
+  const [editIsActive, setEditIsActive] = useState(true);
+  const [editValidationRulesText, setEditValidationRulesText] = useState("");
+  const [editSpecialCasesText, setEditSpecialCasesText] = useState("{}");
 
   const selectedCount = useMemo(() => selectedKeys.length, [selectedKeys]);
   const groupedTestCases = useMemo(() => {
@@ -264,6 +273,84 @@ function TestCasesPage() {
     });
   }
 
+  function openEditForm(testCase) {
+    setEditingTestCaseId(testCase.id);
+    setEditName(testCase.name || "");
+    setEditCategoryId(String(testCase.category_id || ""));
+    setEditApiEndpointId(String(testCase.api_endpoint_id || ""));
+    setEditIsActive(Boolean(testCase.is_active));
+    setEditValidationRulesText((testCase.validation_rules || []).join("\n"));
+    setEditSpecialCasesText(JSON.stringify(testCase.special_cases || {}, null, 2));
+    setShowEditForm(true);
+    setError("");
+    setSuccess("");
+  }
+
+  function closeEditForm() {
+    setShowEditForm(false);
+    setEditingTestCaseId(null);
+    setEditName("");
+    setEditCategoryId("");
+    setEditApiEndpointId("");
+    setEditIsActive(true);
+    setEditValidationRulesText("");
+    setEditSpecialCasesText("{}");
+  }
+
+  async function onUpdateTestCase(event) {
+    event.preventDefault();
+    if (!editingTestCaseId) {
+      return;
+    }
+
+    let parsedSpecialCases = {};
+    try {
+      parsedSpecialCases = editSpecialCasesText.trim() ? JSON.parse(editSpecialCasesText) : {};
+    } catch (_err) {
+      setError("Special cases must be valid JSON");
+      return;
+    }
+
+    setError("");
+    setSuccess("");
+    setEditingSubmitting(true);
+    try {
+      await updateTestCase(editingTestCaseId, {
+        name: editName.trim(),
+        category_id: Number(editCategoryId),
+        api_endpoint_id: Number(editApiEndpointId),
+        validation_rules: parsePathList(editValidationRulesText),
+        special_cases: parsedSpecialCases,
+        is_active: editIsActive,
+      });
+      setSuccess(`Test case ${editingTestCaseId} updated`);
+      closeEditForm();
+      await loadData();
+    } catch (err) {
+      setError(err.message || "Failed to update test case");
+    } finally {
+      setEditingSubmitting(false);
+    }
+  }
+
+  async function onDeleteTestCase(testCase) {
+    const confirmed = window.confirm(`Delete test case "${testCase.name}"?`);
+    if (!confirmed) {
+      return;
+    }
+
+    setError("");
+    setSuccess("");
+    try {
+      await deleteTestCase(testCase.id);
+      setSuccess(`Test case ${testCase.id} deleted`);
+      setSelectedCaseIds((prev) => prev.filter((id) => id !== testCase.id));
+      await loadData();
+    } catch (err) {
+      setError(err.message || "Failed to delete test case");
+    }
+  }
+
   async function onExecuteSelected() {
     if (selectedCaseIds.length === 0) {
       return;
@@ -276,18 +363,13 @@ function TestCasesPage() {
 
     setError("");
     setSuccess("");
-    setExecuting(true);
     try {
       const result = await executeTestCases(selectedCaseIds, executionDescription.trim());
       setSuccess(
-        `Execution run ${result.execution_run_id} completed. Passed: ${result.passed_tests}, Failed: ${result.failed_tests}.`
+        `Execution run ${result.execution_run_id} started. Estimated completion ${result.estimated_seconds_min}-${result.estimated_seconds_max} seconds (${selectedCaseIds.length} test case(s) x 5-7s). Check Execution Results page.`
       );
-      setSelectedCaseIds([]);
-      setExecutionDescription("");
     } catch (err) {
       setError(err.message || "Failed to execute selected test cases");
-    } finally {
-      setExecuting(false);
     }
   }
 
@@ -320,7 +402,6 @@ function TestCasesPage() {
       const payload = {
         test_case_ids: selectedCaseIds,
         schedule_type: scheduleType,
-        execution_mode: scheduleExecutionMode,
         run_time: scheduleRunTime,
         description: scheduleDescription.trim(),
       };
@@ -415,10 +496,10 @@ function TestCasesPage() {
         <button
           type="button"
           onClick={onExecuteSelected}
-          disabled={executing || selectedCaseIds.length === 0 || loading}
+          disabled={selectedCaseIds.length === 0 || loading}
           className="rounded-lg bg-brand-600 px-5 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
         >
-          {executing ? "Executing..." : `Execute${selectedCaseIds.length ? ` (${selectedCaseIds.length})` : ""}`}
+          {`Execute${selectedCaseIds.length ? ` (${selectedCaseIds.length})` : ""}`}
         </button>
         <button
           type="button"
@@ -451,23 +532,6 @@ function TestCasesPage() {
               <option value="EVERY_N_DAYS">Execute every __ days</option>
               <option value="ONCE">Execute once on fixed day</option>
             </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700">Execution Mode</label>
-            <select
-              value={scheduleExecutionMode}
-              onChange={(event) => setScheduleExecutionMode(event.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="SERVER">Run from server</option>
-              <option value="BROWSER">Run from browser runner (CronJob)</option>
-            </select>
-            {scheduleExecutionMode === "BROWSER" && (
-              <p className="mt-1 text-xs text-amber-700">
-                Requires browser runner CronJob. Existing app flow remains unchanged if CronJob is not deployed.
-              </p>
-            )}
           </div>
 
           {scheduleType === "EVERY_N_DAYS" && (
@@ -577,6 +641,30 @@ function TestCasesPage() {
                           API ID: {testCase.api_endpoint_id} | Validation Keys: {testCase.validation_rules?.length || 0} |
                           {testCase.is_active ? " Active" : " Inactive"}
                         </p>
+                      </div>
+                      <div className="ml-auto flex items-center gap-2">
+                        <button
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            openEditForm(testCase);
+                          }}
+                          className="rounded border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            onDeleteTestCase(testCase);
+                          }}
+                          className="rounded border border-rose-300 px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                        >
+                          Delete
+                        </button>
                       </div>
                     </label>
                   ))}
@@ -836,6 +924,106 @@ function TestCasesPage() {
             </button>
           </div>
         </form>
+      )}
+
+      {showEditForm && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-2xl rounded-xl bg-white p-6 shadow-xl">
+            <h2 className="text-lg font-bold text-slate-900">Edit Test Case</h2>
+            <form className="mt-4 space-y-4" onSubmit={onUpdateTestCase}>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700">Name</label>
+                <input
+                  value={editName}
+                  onChange={(event) => setEditName(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  required
+                />
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-slate-700">Category</label>
+                  <select
+                    value={editCategoryId}
+                    onChange={(event) => setEditCategoryId(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    required
+                  >
+                    <option value="">Choose category</option>
+                    {categories.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-slate-700">API Endpoint</label>
+                  <select
+                    value={editApiEndpointId}
+                    onChange={(event) => setEditApiEndpointId(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    required
+                  >
+                    <option value="">Choose API</option>
+                    {apiOptions.map((api) => (
+                      <option key={api.id} value={api.id}>
+                        {api.name} ({api.method})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700">Validation Rules (one path per line)</label>
+                <textarea
+                  rows={4}
+                  value={editValidationRulesText}
+                  onChange={(event) => setEditValidationRulesText(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700">Special Cases (JSON)</label>
+                <textarea
+                  rows={8}
+                  value={editSpecialCasesText}
+                  onChange={(event) => setEditSpecialCasesText(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={editIsActive}
+                  onChange={(event) => setEditIsActive(event.target.checked)}
+                />
+                Active
+              </label>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closeEditForm}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editingSubmitting}
+                  className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+                >
+                  {editingSubmitting ? "Saving..." : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {error && <p className="text-sm text-red-600">{error}</p>}

@@ -1,9 +1,8 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.db.session import get_db
 from app.models.test_case import TestCase
 from app.models.scheduled_execution import ScheduledExecution
@@ -29,14 +28,6 @@ def _to_schedule_read(item: ScheduledExecution) -> dict:
         "last_execution_run_id": item.last_execution_run_id,
         "created_at": item.created_at,
     }
-
-
-def _require_runner_token(x_schedule_runner_token: str | None = Header(default=None)) -> None:
-    required = (settings.SCHEDULE_RUNNER_TOKEN or "").strip()
-    if not required:
-        return
-    if x_schedule_runner_token != required:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid schedule runner token")
 
 
 @router.get("/schedules", response_model=list[ScheduledExecutionRead])
@@ -77,7 +68,7 @@ def create_schedule(payload: ScheduledExecutionCreate, db: Session = Depends(get
 
     schedule = ScheduledExecution(
         schedule_type=payload.schedule_type,
-        execution_mode=payload.execution_mode,
+        execution_mode="SERVER",
         interval_days=payload.interval_days,
         run_date=datetime.combine(payload.run_date, payload.run_time) if payload.run_date else None,
         run_time=payload.run_time,
@@ -87,75 +78,6 @@ def create_schedule(payload: ScheduledExecutionCreate, db: Session = Depends(get
         next_run_at=next_run_at,
     )
 
-    db.add(schedule)
-    db.commit()
-    db.refresh(schedule)
-
-    return _to_schedule_read(schedule)
-
-
-@router.post("/schedules/browser/claim-due", response_model=list[ScheduledExecutionRead])
-def claim_due_browser_schedules(
-    limit: int = 10,
-    x_schedule_runner_token: str | None = Header(default=None),
-    db: Session = Depends(get_db),
-):
-    _require_runner_token(x_schedule_runner_token)
-    now = datetime.utcnow()
-
-    due = (
-        db.query(ScheduledExecution)
-        .filter(
-            ScheduledExecution.is_active == True,
-            ScheduledExecution.execution_mode == "BROWSER",
-            ScheduledExecution.next_run_at.is_not(None),
-            ScheduledExecution.next_run_at <= now,
-            ((ScheduledExecution.lock_expires_at.is_(None)) | (ScheduledExecution.lock_expires_at < now)),
-        )
-        .order_by(ScheduledExecution.next_run_at.asc(), ScheduledExecution.id.asc())
-        .limit(limit)
-        .all()
-    )
-
-    lock_until = now + timedelta(minutes=30)
-    for item in due:
-        item.lock_expires_at = lock_until
-        db.add(item)
-    if due:
-        db.commit()
-
-    return [_to_schedule_read(item) for item in due]
-
-
-@router.post("/schedules/browser/{schedule_id}/finalize")
-def finalize_browser_schedule(
-    schedule_id: int,
-    payload: dict,
-    x_schedule_runner_token: str | None = Header(default=None),
-    db: Session = Depends(get_db),
-):
-    _require_runner_token(x_schedule_runner_token)
-    schedule = db.get(ScheduledExecution, schedule_id)
-    if not schedule:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
-
-    success = bool(payload.get("success"))
-    now = datetime.utcnow()
-
-    if success:
-        schedule.last_executed_at = now
-        schedule.last_execution_run_id = payload.get("execution_run_id")
-        schedule.next_run_at = compute_next_run_at(
-            schedule.schedule_type,
-            schedule.run_time.isoformat(),
-            interval_days=schedule.interval_days,
-            run_date=schedule.run_date,
-            now=now,
-        )
-        if schedule.schedule_type == "ONCE":
-            schedule.is_active = False
-
-    schedule.lock_expires_at = None
     db.add(schedule)
     db.commit()
     db.refresh(schedule)

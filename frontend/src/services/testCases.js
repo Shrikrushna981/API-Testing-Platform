@@ -46,8 +46,33 @@ export async function fetchTestCases() {
   return response.json();
 }
 
-async function startClientExecution(testCaseIds, description) {
-  const response = await fetch(`${BASE_URL}/execute/client/start`, {
+export async function updateTestCase(testCaseId, payload) {
+  const response = await fetch(`${BASE_URL}/test-cases/${testCaseId}`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(errorText || "Failed to update test case");
+  }
+  return response.json();
+}
+
+export async function deleteTestCase(testCaseId) {
+  const response = await fetch(`${BASE_URL}/test-cases/${testCaseId}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(errorText || "Failed to delete test case");
+  }
+}
+
+export async function executeTestCases(testCaseIds, description) {
+  const response = await fetch(`${BASE_URL}/execute`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -56,82 +81,9 @@ async function startClientExecution(testCaseIds, description) {
   });
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(errorText || "Failed to start client execution");
+    throw new Error(errorText || "Failed to start execution");
   }
   return response.json();
-}
-
-async function completeClientExecution(payload) {
-  const response = await fetch(`${BASE_URL}/execute/client/complete`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(errorText || "Failed to complete client execution");
-  }
-  return response.json();
-}
-
-export async function executeTestCases(testCaseIds, description) {
-  const startData = await startClientExecution(testCaseIds, description);
-  const testCases = startData.test_cases || [];
-
-  const clientResults = await Promise.all(
-    testCases.map(async (testCase) => {
-      const startedAt = performance.now();
-      try {
-        const method = (testCase.method || "POST").toUpperCase();
-        const headers = { ...(testCase.headers || {}) };
-        const requestInit = {
-          method,
-          headers,
-        };
-        if (method !== "GET" && method !== "HEAD") {
-          if (!Object.keys(headers).some((key) => key.toLowerCase() === "content-type")) {
-            headers["Content-Type"] = "application/json";
-          }
-          requestInit.body = JSON.stringify(testCase.request_payload || {});
-        }
-
-        const response = await fetch(testCase.url, {
-          ...requestInit,
-        });
-        const durationMs = Math.round(performance.now() - startedAt);
-
-        let responsePayload = null;
-        try {
-          responsePayload = await response.json();
-        } catch (_err) {
-          responsePayload = null;
-        }
-
-        return {
-          test_case_id: testCase.test_case_id,
-          http_status_code: response.status,
-          response_payload: responsePayload,
-          error_message: responsePayload ? null : "Response is not valid JSON object",
-          duration_ms: durationMs,
-        };
-      } catch (err) {
-        return {
-          test_case_id: testCase.test_case_id,
-          http_status_code: null,
-          response_payload: null,
-          error_message: err.message || "Browser request failed",
-          duration_ms: Math.round(performance.now() - startedAt),
-        };
-      }
-    })
-  );
-
-  return completeClientExecution({
-    execution_run_id: startData.execution_run_id,
-    results: clientResults,
-  });
 }
 
 export async function createScheduledExecution(payload) {

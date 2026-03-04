@@ -26,6 +26,14 @@ class ExecuteResponse(BaseModel):
     results: list[ExecuteItem]
 
 
+class ExecuteAcceptedResponse(BaseModel):
+    execution_run_id: int
+    status: str
+    estimated_seconds_min: int
+    estimated_seconds_max: int
+    message: str
+
+
 class ClientExecuteCase(BaseModel):
     test_case_id: int
     api_endpoint_id: int

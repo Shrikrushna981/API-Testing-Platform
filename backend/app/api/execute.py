@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import settings
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
 from app.models.execution_run import ExecutionRun
 from app.models.scheduled_execution import ScheduledExecution
 from app.models.test_case import TestCase
@@ -21,12 +21,22 @@ from app.models.test_result import TestResult
 from app.schemas.execution import (
     ClientExecuteCompleteRequest,
     ClientExecuteStartResponse,
+    ExecuteAcceptedResponse,
     ExecuteRequest,
     ExecuteResponse,
 )
 
 router = APIRouter()
 logger = logging.getLogger("ocr-testing-platform.execute")
+SECONDS_PER_TEST_CASE_MIN = 5
+SECONDS_PER_TEST_CASE_MAX = 7
+
+
+def _db_safe_response_payload(value: Any) -> dict[str, Any] | list[Any]:
+    if isinstance(value, (dict, list)):
+        return value
+    # SQL Server check constraint expects valid JSON object/array, not JSON literal null.
+    return {}
 
 
 def _extract_by_path(payload: Any, path: str) -> tuple[bool, Any]:
@@ -596,24 +606,42 @@ async def execute_test_cases_internal(
     *,
     trigger_type: str = "MANUAL",
     scheduled_execution_id: int | None = None,
+    execution_run_id: int | None = None,
 ) -> dict[str, Any]:
     logger.info("Execution requested for %s test case ids", len(test_case_ids))
     requested_ids = list(dict.fromkeys(test_case_ids))
     normalized_description = description.strip()
 
-    run = ExecutionRun(
-        description=normalized_description,
-        trigger_type=trigger_type,
-        scheduled_execution_id=scheduled_execution_id,
-        status="RUNNING",
-        requested_test_case_ids=requested_ids,
-        total_tests=len(requested_ids),
-        passed_tests=0,
-        failed_tests=0,
-    )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
+    if execution_run_id is not None:
+        run = db.get(ExecutionRun, execution_run_id)
+        if not run:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execution run not found")
+        run.description = normalized_description
+        run.trigger_type = trigger_type
+        run.scheduled_execution_id = scheduled_execution_id
+        run.status = "RUNNING"
+        run.requested_test_case_ids = requested_ids
+        run.total_tests = len(requested_ids)
+        run.passed_tests = 0
+        run.failed_tests = 0
+        run.completed_at = None
+        db.add(run)
+        db.commit()
+        db.refresh(run)
+    else:
+        run = ExecutionRun(
+            description=normalized_description,
+            trigger_type=trigger_type,
+            scheduled_execution_id=scheduled_execution_id,
+            status="RUNNING",
+            requested_test_case_ids=requested_ids,
+            total_tests=len(requested_ids),
+            passed_tests=0,
+            failed_tests=0,
+        )
+        db.add(run)
+        db.commit()
+        db.refresh(run)
 
     test_cases = (
         db.query(TestCase)
@@ -676,7 +704,7 @@ async def execute_test_cases_internal(
                 http_status_code=result["http_status_code"],
                 error_message=result["error_message"],
                 mismatches=result["mismatches"],
-                response_payload=result["response_payload"],
+                response_payload=_db_safe_response_payload(result["response_payload"]),
                 duration_ms=result["duration_ms"],
             )
         )
@@ -734,7 +762,7 @@ async def execute_test_cases_internal(
                 http_status_code=None,
                 error_message=f"Selected test case ID {missing_id} not found or inactive",
                 mismatches=[],
-                response_payload=None,
+                response_payload={},
                 duration_ms=None,
             )
         )
@@ -753,14 +781,62 @@ async def execute_test_cases_internal(
     }
 
 
-@router.post("/execute", response_model=ExecuteResponse)
+async def _execute_run_in_background(execution_run_id: int, test_case_ids: list[int], description: str) -> None:
+    background_db = SessionLocal()
+    try:
+        await execute_test_cases_internal(
+            background_db,
+            test_case_ids,
+            description,
+            trigger_type="MANUAL",
+            execution_run_id=execution_run_id,
+        )
+    except Exception as exc:
+        logger.exception("Background execution failed for run_id=%s", execution_run_id)
+        run = background_db.get(ExecutionRun, execution_run_id)
+        if run:
+            run.status = "FAILED"
+            run.passed_tests = 0
+            run.failed_tests = run.total_tests or len(test_case_ids)
+            run.completed_at = datetime.utcnow()
+            background_db.add(run)
+            try:
+                background_db.commit()
+            except Exception:
+                background_db.rollback()
+                logger.exception("Failed to persist FAILED state for run_id=%s after error=%s", execution_run_id, exc)
+    finally:
+        background_db.close()
+
+
+@router.post("/execute", response_model=ExecuteAcceptedResponse)
 async def execute_test_cases(payload: ExecuteRequest, db: Session = Depends(get_db)):
-    return await execute_test_cases_internal(
-        db,
-        payload.test_case_ids,
-        payload.description,
+    requested_ids = list(dict.fromkeys(payload.test_case_ids))
+    normalized_description = payload.description.strip()
+    run = ExecutionRun(
+        description=normalized_description,
         trigger_type="MANUAL",
+        status="RUNNING",
+        requested_test_case_ids=requested_ids,
+        total_tests=len(requested_ids),
+        passed_tests=0,
+        failed_tests=0,
     )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    asyncio.create_task(_execute_run_in_background(run.id, requested_ids, normalized_description))
+
+    estimated_min = len(requested_ids) * SECONDS_PER_TEST_CASE_MIN
+    estimated_max = len(requested_ids) * SECONDS_PER_TEST_CASE_MAX
+    return {
+        "execution_run_id": run.id,
+        "status": run.status,
+        "estimated_seconds_min": estimated_min,
+        "estimated_seconds_max": estimated_max,
+        "message": "Execution started. Check execution results page after the estimated time.",
+    }
 
 
 @router.post("/execute/client/start", response_model=ClientExecuteStartResponse)
@@ -772,7 +848,7 @@ async def start_client_side_execution(payload: ExecuteRequest, db: Session = Dep
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scheduled execution not found")
     run = ExecutionRun(
         description=payload.description.strip(),
-        trigger_type="SCHEDULED_BROWSER" if payload.scheduled_execution_id else "MANUAL_CLIENT",
+        trigger_type="SCHEDULED" if payload.scheduled_execution_id else "MANUAL_CLIENT",
         scheduled_execution_id=payload.scheduled_execution_id,
         status="RUNNING",
         requested_test_case_ids=requested_ids,
@@ -887,7 +963,7 @@ async def complete_client_side_execution(payload: ClientExecuteCompleteRequest, 
                 http_status_code=result["http_status_code"],
                 error_message=result["error_message"],
                 mismatches=result["mismatches"],
-                response_payload=result["response_payload"],
+                response_payload=_db_safe_response_payload(result["response_payload"]),
                 duration_ms=result["duration_ms"],
             )
         )
@@ -915,7 +991,7 @@ async def complete_client_side_execution(payload: ClientExecuteCompleteRequest, 
                 http_status_code=None,
                 error_message=f"Selected test case ID {missing_id} not found or inactive",
                 mismatches=[],
-                response_payload=None,
+                response_payload={},
                 duration_ms=None,
             )
         )

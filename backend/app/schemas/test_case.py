@@ -31,6 +31,15 @@ class TestCaseConfigPayload(BaseModel):
     special_cases: dict[str, Any]
 
 
+class TestCaseUpdate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    category_id: int
+    api_endpoint_id: int
+    validation_rules: list[str] = Field(default_factory=list)
+    special_cases: dict[str, Any] = Field(default_factory=dict)
+    is_active: bool = True
+
+
 class UploadResponse(BaseModel):
     test_case: TestCaseRead
     meta: dict[str, Any]

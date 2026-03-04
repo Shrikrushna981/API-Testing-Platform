@@ -6,7 +6,6 @@ from pydantic import BaseModel, Field, field_validator
 class ScheduledExecutionCreate(BaseModel):
     test_case_ids: list[int] = Field(..., min_length=1)
     schedule_type: str
-    execution_mode: str = "SERVER"
     interval_days: int | None = None
     run_date: date | None = None
     run_time: time
@@ -19,15 +18,6 @@ class ScheduledExecutionCreate(BaseModel):
         allowed = {"DAILY", "EVERY_N_DAYS", "ONCE"}
         if normalized not in allowed:
             raise ValueError("schedule_type must be DAILY, EVERY_N_DAYS, or ONCE")
-        return normalized
-
-    @field_validator("execution_mode")
-    @classmethod
-    def validate_execution_mode(cls, value: str) -> str:
-        normalized = value.strip().upper()
-        allowed = {"SERVER", "BROWSER"}
-        if normalized not in allowed:
-            raise ValueError("execution_mode must be SERVER or BROWSER")
         return normalized
 
     @field_validator("interval_days")

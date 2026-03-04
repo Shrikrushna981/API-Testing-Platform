@@ -13,7 +13,13 @@ router = APIRouter()
 
 @router.get("/execution-runs", response_model=ExecutionRunHistoryResponse)
 def list_execution_runs(limit: int = Query(default=50, ge=1, le=500), db: Session = Depends(get_db)):
-    runs = db.query(ExecutionRun).order_by(ExecutionRun.id.desc()).limit(limit).all()
+    runs = (
+        db.query(ExecutionRun)
+        .filter(ExecutionRun.status != "RUNNING")
+        .order_by(ExecutionRun.id.desc())
+        .limit(limit)
+        .all()
+    )
     return {
         "runs": runs,
     }
@@ -24,6 +30,8 @@ def download_execution_report(execution_run_id: int, db: Session = Depends(get_d
     run, report_path = build_execution_report(db, execution_run_id, settings.REPORTS_DIR)
     if not run:
         raise HTTPException(status_code=404, detail="Execution run not found")
+    if run.status != "COMPLETED":
+        raise HTTPException(status_code=400, detail="Report is available only for COMPLETED execution runs")
 
     if not report_path.exists():
         raise HTTPException(status_code=500, detail="Failed to generate report")

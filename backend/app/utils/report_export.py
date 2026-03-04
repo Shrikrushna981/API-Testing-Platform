@@ -2,9 +2,15 @@ import json
 from pathlib import Path
 
 import pandas as pd
-from kubernetes import client, config
-from kubernetes.config.config_exception import ConfigException
 from sqlalchemy.orm import Session, joinedload
+
+try:
+    from kubernetes import client, config
+    from kubernetes.config.config_exception import ConfigException
+except Exception:  # pragma: no cover - optional dependency
+    client = None
+    config = None
+    ConfigException = Exception
 
 from app.models.execution_run import ExecutionRun
 from app.models.test_result import TestResult
@@ -43,6 +49,18 @@ def _extract_image_tag(image: str) -> str:
 
 
 def _collect_deployment_snapshot_rows() -> list[dict]:
+    if not client or not config:
+        return [
+            {
+                "Namespace": "-",
+                "Deployment": "snapshot_unavailable",
+                "Container": "-",
+                "Image": "-",
+                "Image Tag": "-",
+                "Status": "Kubernetes client not installed",
+            }
+        ]
+
     try:
         try:
             config.load_incluster_config()

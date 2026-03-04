@@ -51,7 +51,6 @@ async def process_due_schedules(db: Session) -> None:
         db.query(ScheduledExecution)
         .filter(
             ScheduledExecution.is_active == True,
-            ScheduledExecution.execution_mode == "SERVER",
             ScheduledExecution.next_run_at.is_not(None),
             ScheduledExecution.next_run_at <= now,
         )
@@ -60,6 +59,9 @@ async def process_due_schedules(db: Session) -> None:
     )
 
     for schedule in due_schedules:
+        if schedule.execution_mode != "SERVER":
+            schedule.execution_mode = "SERVER"
+
         result = await execute_test_cases_internal(
             db,
             schedule.test_case_ids or [],

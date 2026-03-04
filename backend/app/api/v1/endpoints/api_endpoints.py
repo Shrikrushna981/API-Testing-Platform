@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.crud.api_endpoint import (
@@ -45,5 +46,12 @@ def delete_endpoint(endpoint_id: int, db: Session = Depends(get_db)):
     endpoint = get_api_endpoint(db, endpoint_id)
     if not endpoint:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API endpoint not found")
-    delete_api_endpoint(db, endpoint)
+    try:
+        delete_api_endpoint(db, endpoint)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="API endpoint cannot be deleted because it is referenced by test cases",
+        ) from None
     return None
