@@ -20,6 +20,7 @@ from app.db.session import engine
 from sqlalchemy import text
 from app.db.session import SessionLocal
 from app.models import api_endpoint, execution_run, scheduled_execution, test_case, test_case_category, test_result  # noqa: F401
+from app.services.execution_queue import consume_execution_queue
 from app.services.scheduled_runner import process_due_schedules
 
 logging.basicConfig(
@@ -30,6 +31,8 @@ logger = logging.getLogger("ocr-testing-platform")
 
 app = FastAPI(title=settings.APP_NAME)
 app.state.scheduler_task = None
+app.state.execution_consumer_task = None
+app.state.execution_consumer_stop = asyncio.Event()
 
 app.add_middleware(
     CORSMiddleware,
@@ -77,11 +80,22 @@ def on_startup() -> None:
     Base.metadata.create_all(bind=engine)
     _apply_sqlserver_compat_migrations()
     logger.info("Database metadata ensured")
+    app.state.execution_consumer_stop = asyncio.Event()
+    app.state.execution_consumer_task = asyncio.create_task(consume_execution_queue(app.state.execution_consumer_stop))
     app.state.scheduler_task = asyncio.create_task(_scheduled_worker())
 
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
+    consumer_stop = app.state.execution_consumer_stop
+    consumer_task = app.state.execution_consumer_task
+    if consumer_stop:
+        consumer_stop.set()
+    if consumer_task:
+        consumer_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await consumer_task
+
     task = app.state.scheduler_task
     if task:
         task.cancel()

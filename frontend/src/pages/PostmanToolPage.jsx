@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { createLogger } from "../utils/logger";
+import { toUserErrorMessage } from "../utils/apiError";
 
 const logger = createLogger("page.postman-tool");
 
@@ -171,7 +172,7 @@ function PostmanToolPage() {
       logger.info("Request completed", { status: response.status, durationMs: Math.round(endTime - startTime) });
     } catch (err) {
       logger.error("Request failed", err);
-      setError(err.message || "Failed to call API");
+      setError(toUserErrorMessage(err, "Failed to call API"));
       setResponseStatus("");
       setResponseTimeMs(null);
       setResponseHeaders("{}");

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import settings
-from app.db.session import SessionLocal, get_db
+from app.db.session import get_db
 from app.models.execution_run import ExecutionRun
 from app.models.scheduled_execution import ScheduledExecution
 from app.models.test_case import TestCase
@@ -28,8 +28,9 @@ from app.schemas.execution import (
 
 router = APIRouter()
 logger = logging.getLogger("ocr-testing-platform.execute")
-SECONDS_PER_TEST_CASE_MIN = 5
-SECONDS_PER_TEST_CASE_MAX = 7
+SECONDS_PER_TEST_CASE_MIN = 15
+SECONDS_PER_TEST_CASE_MAX = 20
+REQUEST_TIMEOUT_SECONDS = 60.0
 
 
 def _db_safe_response_payload(value: Any) -> dict[str, Any] | list[Any]:
@@ -119,7 +120,7 @@ async def _call_ocr_raw_text(client: httpx.AsyncClient, base64_content: str) -> 
     response = await client.post(
         settings.OCR_RAW_TEXT_API_URL,
         json={"base64_content": base64_content},
-        timeout=httpx.Timeout(30.0, connect=10.0),
+        timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS, connect=10.0),
     )
     response.raise_for_status()
 
@@ -368,7 +369,7 @@ async def _execute_single_test(case_snapshot: dict[str, Any], client: httpx.Asyn
             "api_endpoint_id": case_snapshot["api_endpoint_id"],
             "status": "ERROR",
             "http_status_code": None,
-            "error_message": "Request timeout",
+            "error_message": "Time Out",
             "mismatches": [],
             "response_payload": None,
             "duration_ms": int((time.perf_counter() - started) * 1000),
@@ -599,6 +600,42 @@ async def _evaluate_client_result(
     }
 
 
+def prepare_case_snapshots(db: Session, requested_ids: list[int]) -> tuple[list[dict[str, Any]], list[int]]:
+    test_cases = (
+        db.query(TestCase)
+        .options(joinedload(TestCase.api_endpoint))
+        .filter(TestCase.id.in_(requested_ids), TestCase.is_active == True)
+        .order_by(TestCase.id.asc())
+        .all()
+    )
+
+    case_by_id = {case.id: case for case in test_cases}
+    missing_ids = [case_id for case_id in requested_ids if case_id not in case_by_id]
+
+    snapshots: list[dict[str, Any]] = []
+    for case_id in requested_ids:
+        case = case_by_id.get(case_id)
+        if not case:
+            continue
+
+        snapshots.append(
+            {
+                "id": case.id,
+                "name": case.name,
+                "api_endpoint_id": case.api_endpoint_id,
+                "request_json_path": case.request_json_path,
+                "truth_json_path": case.truth_json_path,
+                "validation_rules": case.validation_rules or [],
+                "special_cases": case.special_cases or {},
+                "url": case.api_endpoint.url,
+                "method": case.api_endpoint.method,
+                "headers": case.api_endpoint.headers or {},
+            }
+        )
+
+    return snapshots, missing_ids
+
+
 async def execute_test_cases_internal(
     db: Session,
     test_case_ids: list[int],
@@ -643,42 +680,12 @@ async def execute_test_cases_internal(
         db.commit()
         db.refresh(run)
 
-    test_cases = (
-        db.query(TestCase)
-        .options(joinedload(TestCase.api_endpoint))
-        .filter(TestCase.id.in_(requested_ids), TestCase.is_active == True)
-        .order_by(TestCase.id.asc())
-        .all()
-    )
-
-    case_by_id = {case.id: case for case in test_cases}
-    missing_ids = [case_id for case_id in requested_ids if case_id not in case_by_id]
+    snapshots, missing_ids = prepare_case_snapshots(db, requested_ids)
     if missing_ids:
         logger.warning("Execution requested with missing/inactive test cases: %s", missing_ids)
 
-    snapshots: list[dict[str, Any]] = []
-    for case_id in requested_ids:
-        case = case_by_id.get(case_id)
-        if not case:
-            continue
-
-        snapshots.append(
-            {
-                "id": case.id,
-                "name": case.name,
-                "api_endpoint_id": case.api_endpoint_id,
-                "request_json_path": case.request_json_path,
-                "truth_json_path": case.truth_json_path,
-                "validation_rules": case.validation_rules or [],
-                "special_cases": case.special_cases or {},
-                "url": case.api_endpoint.url,
-                "method": case.api_endpoint.method,
-                "headers": case.api_endpoint.headers or {},
-            }
-        )
-
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS, connect=10.0)) as client:
             execution_results = await asyncio.gather(*[_execute_single_test(snapshot, client) for snapshot in snapshots])
     except Exception as exc:
         logger.exception("Execution engine failed")
@@ -781,41 +788,19 @@ async def execute_test_cases_internal(
     }
 
 
-async def _execute_run_in_background(execution_run_id: int, test_case_ids: list[int], description: str) -> None:
-    background_db = SessionLocal()
-    try:
-        await execute_test_cases_internal(
-            background_db,
-            test_case_ids,
-            description,
-            trigger_type="MANUAL",
-            execution_run_id=execution_run_id,
-        )
-    except Exception as exc:
-        logger.exception("Background execution failed for run_id=%s", execution_run_id)
-        run = background_db.get(ExecutionRun, execution_run_id)
-        if run:
-            run.status = "FAILED"
-            run.passed_tests = 0
-            run.failed_tests = run.total_tests or len(test_case_ids)
-            run.completed_at = datetime.utcnow()
-            background_db.add(run)
-            try:
-                background_db.commit()
-            except Exception:
-                background_db.rollback()
-                logger.exception("Failed to persist FAILED state for run_id=%s after error=%s", execution_run_id, exc)
-    finally:
-        background_db.close()
-
-
-@router.post("/execute", response_model=ExecuteAcceptedResponse)
-async def execute_test_cases(payload: ExecuteRequest, db: Session = Depends(get_db)):
-    requested_ids = list(dict.fromkeys(payload.test_case_ids))
-    normalized_description = payload.description.strip()
+def create_execution_run(
+    db: Session,
+    *,
+    description: str,
+    trigger_type: str,
+    test_case_ids: list[int],
+    scheduled_execution_id: int | None = None,
+) -> ExecutionRun:
+    requested_ids = list(dict.fromkeys(test_case_ids))
     run = ExecutionRun(
-        description=normalized_description,
-        trigger_type="MANUAL",
+        description=description.strip(),
+        trigger_type=trigger_type,
+        scheduled_execution_id=scheduled_execution_id,
         status="RUNNING",
         requested_test_case_ids=requested_ids,
         total_tests=len(requested_ids),
@@ -825,8 +810,60 @@ async def execute_test_cases(payload: ExecuteRequest, db: Session = Depends(get_
     db.add(run)
     db.commit()
     db.refresh(run)
+    return run
 
-    asyncio.create_task(_execute_run_in_background(run.id, requested_ids, normalized_description))
+
+async def _enqueue_execution_job(
+    *,
+    execution_run_id: int,
+    test_case_ids: list[int],
+    description: str,
+    trigger_type: str,
+    scheduled_execution_id: int | None = None,
+) -> None:
+    # Local import avoids circular dependency between API execution module and queue consumer.
+    from app.services.execution_queue import enqueue_execution_message
+
+    await enqueue_execution_message(
+        {
+            "execution_run_id": execution_run_id,
+            "test_case_ids": list(dict.fromkeys(test_case_ids)),
+            "description": description.strip(),
+            "trigger_type": trigger_type,
+            "scheduled_execution_id": scheduled_execution_id,
+        }
+    )
+
+
+@router.post("/execute", response_model=ExecuteAcceptedResponse)
+async def execute_test_cases(payload: ExecuteRequest, db: Session = Depends(get_db)):
+    requested_ids = list(dict.fromkeys(payload.test_case_ids))
+    normalized_description = payload.description.strip()
+    run = create_execution_run(
+        db,
+        description=normalized_description,
+        trigger_type="MANUAL",
+        test_case_ids=requested_ids,
+    )
+    try:
+        await _enqueue_execution_job(
+            execution_run_id=run.id,
+            test_case_ids=requested_ids,
+            description=normalized_description,
+            trigger_type="MANUAL",
+        )
+    except Exception as exc:
+        logger.exception("Failed to enqueue execution run_id=%s", run.id)
+        run.status = "FAILED"
+        run.passed_tests = 0
+        run.failed_tests = run.total_tests
+        run.completed_at = datetime.utcnow()
+        db.add(run)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Failed to enqueue execution: {exc}",
+        ) from exc
 
     estimated_min = len(requested_ids) * SECONDS_PER_TEST_CASE_MIN
     estimated_max = len(requested_ids) * SECONDS_PER_TEST_CASE_MAX
@@ -944,7 +981,7 @@ async def complete_client_side_execution(payload: ClientExecuteCompleteRequest, 
             }
         )
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS, connect=10.0)) as client:
         execution_results = await asyncio.gather(
             *[
                 _evaluate_client_result(snapshot, provided_result_map.get(snapshot["id"]), client)

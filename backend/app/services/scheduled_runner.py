@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
-from app.api.execute import execute_test_cases_internal
+from app.api.execute import _enqueue_execution_job, create_execution_run
 from app.models.scheduled_execution import ScheduledExecution
 
 
@@ -62,16 +62,24 @@ async def process_due_schedules(db: Session) -> None:
         if schedule.execution_mode != "SERVER":
             schedule.execution_mode = "SERVER"
 
-        result = await execute_test_cases_internal(
+        requested_ids = list(dict.fromkeys(schedule.test_case_ids or []))
+        run = create_execution_run(
             db,
-            schedule.test_case_ids or [],
-            schedule.description,
+            description=schedule.description,
+            trigger_type="SCHEDULED",
+            test_case_ids=requested_ids,
+            scheduled_execution_id=schedule.id,
+        )
+        await _enqueue_execution_job(
+            execution_run_id=run.id,
+            test_case_ids=requested_ids,
+            description=schedule.description,
             trigger_type="SCHEDULED",
             scheduled_execution_id=schedule.id,
         )
 
         schedule.last_executed_at = now
-        schedule.last_execution_run_id = result["execution_run_id"]
+        schedule.last_execution_run_id = run.id
         schedule.next_run_at = compute_next_run_at(
             schedule.schedule_type,
             schedule.run_time.isoformat(),

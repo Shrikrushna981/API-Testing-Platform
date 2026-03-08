@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import JsonTreeSelector from "../components/JsonTreeSelector";
 import { fetchAPIEndpoints } from "../services/apiEndpoints";
+import { toUserErrorMessage } from "../utils/apiError";
 import {
   createTestCase,
   createScheduledExecution,
@@ -33,6 +34,7 @@ const pathPickerTargets = [
 ];
 
 const NEW_CATEGORY_VALUE = "__new_category__";
+const JSON_FILE_EXTENSIONS = [".json"];
 
 function parsePathList(rawText) {
   return rawText
@@ -47,6 +49,41 @@ function appendUniquePath(rawText, path) {
     return rawText;
   }
   return [...existing, path].join("\n");
+}
+
+function hasJsonExtension(fileName) {
+  const normalized = (fileName || "").toLowerCase().trim();
+  return JSON_FILE_EXTENSIONS.some((ext) => normalized.endsWith(ext));
+}
+
+async function parseAndValidateJsonFile(file, label) {
+  if (!file) {
+    return { ok: false, message: `${label} file is required` };
+  }
+
+  if (!hasJsonExtension(file.name)) {
+    return {
+      ok: false,
+      message: `${label} must be a .json file. .txt and other formats are not accepted.`,
+    };
+  }
+
+  try {
+    const fileText = await file.text();
+    const parsed = JSON.parse(fileText);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        message: `${label} must contain a valid JSON object`,
+      };
+    }
+    return { ok: true, parsed };
+  } catch (_err) {
+    return {
+      ok: false,
+      message: `${label} is not valid JSON. Fix JSON format and re-upload.`,
+    };
+  }
 }
 
 function buildSpecialCasesPayload(specialCases) {
@@ -104,6 +141,7 @@ function TestCasesPage() {
   const [editIsActive, setEditIsActive] = useState(true);
   const [editValidationRulesText, setEditValidationRulesText] = useState("");
   const [editSpecialCasesText, setEditSpecialCasesText] = useState("{}");
+  const [collapsedCategories, setCollapsedCategories] = useState({});
 
   const selectedCount = useMemo(() => selectedKeys.length, [selectedKeys]);
   const groupedTestCases = useMemo(() => {
@@ -151,7 +189,7 @@ function TestCasesPage() {
         setShowCreateForm(true);
       }
     } catch (err) {
-      setError(err.message || "Failed to load test case data");
+      setError(toUserErrorMessage(err, "Failed to load test case data"));
     } finally {
       setLoading(false);
     }
@@ -162,18 +200,33 @@ function TestCasesPage() {
     setTruthFile(file);
     setTruthJsonData(null);
     setSelectedKeys([]);
+    setPathPickerMessage("");
 
     if (!file) {
       return;
     }
 
-    try {
-      const fileText = await file.text();
-      const parsed = JSON.parse(fileText);
-      setTruthJsonData(parsed);
-    } catch (_err) {
-      setError("Truth JSON is not a valid JSON file");
+    const validation = await parseAndValidateJsonFile(file, "Truth/response file");
+    if (!validation.ok) {
+      setError(validation.message);
+      return;
     }
+    setError("");
+    setTruthJsonData(validation.parsed);
+  }
+
+  async function onRequestFileChange(event) {
+    const file = event.target.files?.[0] || null;
+    setRequestFile(file);
+    if (!file) {
+      return;
+    }
+    const validation = await parseAndValidateJsonFile(file, "Request file");
+    if (!validation.ok) {
+      setError(validation.message);
+      return;
+    }
+    setError("");
   }
 
   function updateAadhaarField(field, value) {
@@ -273,6 +326,17 @@ function TestCasesPage() {
     });
   }
 
+  function isCategoryCollapsed(categoryName) {
+    return Boolean(collapsedCategories[categoryName]);
+  }
+
+  function toggleCategoryCollapse(categoryName) {
+    setCollapsedCategories((prev) => ({
+      ...prev,
+      [categoryName]: !prev[categoryName],
+    }));
+  }
+
   function openEditForm(testCase) {
     setEditingTestCaseId(testCase.id);
     setEditName(testCase.name || "");
@@ -302,6 +366,18 @@ function TestCasesPage() {
     if (!editingTestCaseId) {
       return;
     }
+    if (!editName.trim()) {
+      setError("Test case name is required");
+      return;
+    }
+    if (!editCategoryId) {
+      setError("Category is required");
+      return;
+    }
+    if (!editApiEndpointId) {
+      setError("API endpoint is required");
+      return;
+    }
 
     let parsedSpecialCases = {};
     try {
@@ -327,7 +403,7 @@ function TestCasesPage() {
       closeEditForm();
       await loadData();
     } catch (err) {
-      setError(err.message || "Failed to update test case");
+      setError(toUserErrorMessage(err, "Failed to update test case"));
     } finally {
       setEditingSubmitting(false);
     }
@@ -347,7 +423,7 @@ function TestCasesPage() {
       setSelectedCaseIds((prev) => prev.filter((id) => id !== testCase.id));
       await loadData();
     } catch (err) {
-      setError(err.message || "Failed to delete test case");
+      setError(toUserErrorMessage(err, "Failed to delete test case"));
     }
   }
 
@@ -360,16 +436,20 @@ function TestCasesPage() {
       setError("Execution description is required");
       return;
     }
+    if (executionDescription.trim().length > 1024) {
+      setError("Execution description cannot exceed 1024 characters");
+      return;
+    }
 
     setError("");
     setSuccess("");
     try {
       const result = await executeTestCases(selectedCaseIds, executionDescription.trim());
       setSuccess(
-        `Execution run ${result.execution_run_id} started. Estimated completion ${result.estimated_seconds_min}-${result.estimated_seconds_max} seconds (${selectedCaseIds.length} test case(s) x 5-7s). Check Execution Results page.`
+        `Execution run ${result.execution_run_id} started. Estimated completion ${result.estimated_seconds_min}-${result.estimated_seconds_max} seconds (${selectedCaseIds.length} test case(s) x 15-20s). Check Execution Results page.`
       );
     } catch (err) {
-      setError(err.message || "Failed to execute selected test cases");
+      setError(toUserErrorMessage(err, "Failed to execute selected test cases"));
     }
   }
 
@@ -380,6 +460,10 @@ function TestCasesPage() {
     }
     if (!scheduleDescription.trim()) {
       setError("Schedule description is required");
+      return;
+    }
+    if (scheduleDescription.trim().length > 1024) {
+      setError("Schedule description cannot exceed 1024 characters");
       return;
     }
     if (!scheduleRunTime) {
@@ -393,6 +477,13 @@ function TestCasesPage() {
     if (scheduleType === "ONCE" && !scheduleRunDate) {
       setError("Please select a fixed day for one-time schedule");
       return;
+    }
+    if (scheduleType === "ONCE" && scheduleRunDate && scheduleRunTime) {
+      const combined = new Date(`${scheduleRunDate}T${scheduleRunTime}:00Z`);
+      if (Number.isNaN(combined.getTime()) || combined.getTime() <= Date.now()) {
+        setError("One-time schedule must be in the future (UTC)");
+        return;
+      }
     }
 
     setError("");
@@ -419,7 +510,7 @@ function TestCasesPage() {
       setScheduleRunDate("");
       setScheduleRunTime("");
     } catch (err) {
-      setError(err.message || "Failed to create schedule");
+      setError(toUserErrorMessage(err, "Failed to create schedule"));
     } finally {
       setScheduling(false);
     }
@@ -435,6 +526,17 @@ function TestCasesPage() {
       return;
     }
 
+    const requestValidation = await parseAndValidateJsonFile(requestFile, "Request file");
+    if (!requestValidation.ok) {
+      setError(requestValidation.message);
+      return;
+    }
+    const truthValidation = await parseAndValidateJsonFile(truthFile, "Truth/response file");
+    if (!truthValidation.ok) {
+      setError(truthValidation.message);
+      return;
+    }
+
     if (!selectedCategoryValue) {
       setError("Please select a category");
       return;
@@ -446,6 +548,33 @@ function TestCasesPage() {
     }
 
     const specialCasesPayload = buildSpecialCasesPayload(specialCases);
+    if (specialCasesPayload.aadhaar_masking.enabled) {
+      if (
+        specialCasesPayload.aadhaar_masking.base64_fields.length === 0 ||
+        specialCasesPayload.aadhaar_masking.aadhaar_number_fields.length === 0
+      ) {
+        setError("For Aadhaar masking, provide at least one base64 field path and one Aadhaar number field path");
+        return;
+      }
+    }
+    if (specialCasesPayload.watermarking.enabled) {
+      if (specialCasesPayload.watermarking.base64_fields.length === 0) {
+        setError("For watermarking, provide at least one base64 field path");
+        return;
+      }
+      if (!specialCasesPayload.watermarking.watermark_text) {
+        setError("For watermarking, watermark text is required");
+        return;
+      }
+      if (
+        Number.isNaN(specialCasesPayload.watermarking.threshold) ||
+        specialCasesPayload.watermarking.threshold < 0 ||
+        specialCasesPayload.watermarking.threshold > 1
+      ) {
+        setError("Watermark threshold must be between 0 and 1");
+        return;
+      }
+    }
     const selectedCategory = categories.find((item) => String(item.id) === selectedCategoryValue);
 
     setSubmitting(true);
@@ -466,7 +595,7 @@ function TestCasesPage() {
       await loadData();
       setShowCreateForm(false);
     } catch (err) {
-      setError(err.message || "Failed to create test case");
+      setError(toUserErrorMessage(err, "Failed to create test case"));
     } finally {
       setSubmitting(false);
     }
@@ -616,59 +745,70 @@ function TestCasesPage() {
             {groupedTestCases.map(([categoryName, categoryCases]) => (
               <div key={categoryName} className="rounded-lg border border-slate-200">
                 <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2">
-                  <label className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-                    <input
-                      type="checkbox"
-                      checked={isCategoryFullySelected(categoryCases)}
-                      onChange={() => toggleCategorySelection(categoryCases)}
-                    />
-                    {categoryName}
-                  </label>
-                  <span className="text-xs text-slate-600">{categoryCases.length} test case(s)</span>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {categoryCases.map((testCase) => (
-                    <label key={testCase.id} className="flex items-start gap-3 px-4 py-3 text-sm hover:bg-slate-50">
+                  <div className="flex items-center gap-3">
+                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-800">
                       <input
                         type="checkbox"
-                        checked={selectedCaseIds.includes(testCase.id)}
-                        onChange={() => toggleTestCaseSelection(testCase.id)}
-                        className="mt-1"
+                        checked={isCategoryFullySelected(categoryCases)}
+                        onChange={() => toggleCategorySelection(categoryCases)}
                       />
-                      <div className="min-w-0">
-                        <p className="font-medium text-slate-900">{testCase.name}</p>
-                        <p className="text-xs text-slate-600">
-                          API ID: {testCase.api_endpoint_id} | Validation Keys: {testCase.validation_rules?.length || 0} |
-                          {testCase.is_active ? " Active" : " Inactive"}
-                        </p>
-                      </div>
-                      <div className="ml-auto flex items-center gap-2">
-                        <button
-                          type="button"
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            openEditForm(testCase);
-                          }}
-                          className="rounded border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            onDeleteTestCase(testCase);
-                          }}
-                          className="rounded border border-rose-300 px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                        >
-                          Delete
-                        </button>
-                      </div>
+                      {categoryName}
                     </label>
-                  ))}
+                    <span className="text-xs text-slate-600">{categoryCases.length} test case(s)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleCategoryCollapse(categoryName)}
+                    className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    {isCategoryCollapsed(categoryName) ? "Expand" : "Minimize"}
+                  </button>
                 </div>
+                {!isCategoryCollapsed(categoryName) && (
+                  <div className="divide-y divide-slate-100">
+                    {categoryCases.map((testCase) => (
+                      <label key={testCase.id} className="flex items-start gap-3 px-4 py-3 text-sm hover:bg-slate-50">
+                        <input
+                          type="checkbox"
+                          checked={selectedCaseIds.includes(testCase.id)}
+                          onChange={() => toggleTestCaseSelection(testCase.id)}
+                          className="mt-1"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-900">{testCase.name}</p>
+                          <p className="text-xs text-slate-600">
+                            API ID: {testCase.api_endpoint_id} | Validation Keys: {testCase.validation_rules?.length || 0} |
+                            {testCase.is_active ? " Active" : " Inactive"}
+                          </p>
+                        </div>
+                        <div className="ml-auto flex items-center gap-2">
+                          <button
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              openEditForm(testCase);
+                            }}
+                            className="rounded border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              onDeleteTestCase(testCase);
+                            }}
+                            className="rounded border border-rose-300 px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -757,10 +897,11 @@ function TestCasesPage() {
                 id="requestJson"
                 type="file"
                 accept="application/json,.json"
-                onChange={(event) => setRequestFile(event.target.files?.[0] || null)}
+                onChange={onRequestFileChange}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 required
               />
+              <p className="mt-1 text-xs text-slate-500">Only `.json` files are accepted.</p>
             </div>
 
             <div>
@@ -775,6 +916,7 @@ function TestCasesPage() {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 required
               />
+              <p className="mt-1 text-xs text-slate-500">Only `.json` files are accepted.</p>
             </div>
           </div>
 

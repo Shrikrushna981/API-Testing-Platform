@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 
 import JsonTreeSelector from "../components/JsonTreeSelector";
 import { fetchBulkReports, runBulkTest } from "../services/bulkTesting";
+import { toUserErrorMessage } from "../utils/apiError";
 import { createLogger } from "../utils/logger";
+import { formatDateTimeIST } from "../utils/time";
 
 const logger = createLogger("page.bulk-testing");
 
@@ -11,17 +13,6 @@ function formatJson(text) {
     return text;
   }
   return JSON.stringify(JSON.parse(text), null, 2);
-}
-
-function formatDate(value) {
-  if (!value) {
-    return "-";
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-  return date.toLocaleString();
 }
 
 function BulkTestingPage() {
@@ -50,7 +41,7 @@ function BulkTestingPage() {
       logger.info("Bulk reports loaded", { count: data.reports?.length ?? 0 });
     } catch (err) {
       logger.error("Failed loading bulk reports", err);
-      setError(err.message || "Failed to load reports");
+      setError(toUserErrorMessage(err, "Failed to load reports"));
     }
   }
 
@@ -151,7 +142,7 @@ function BulkTestingPage() {
       await loadReports();
     } catch (err) {
       logger.error("Bulk test submission failed", err);
-      setError(err.message || "Bulk test execution failed");
+      setError(toUserErrorMessage(err, "Bulk test execution failed"));
     } finally {
       setRunning(false);
     }
@@ -360,7 +351,7 @@ function BulkTestingPage() {
               {reports.map((report) => (
                 <tr key={report.file_name} className="hover:bg-slate-50">
                   <td className="px-4 py-3 text-sm text-slate-800">{report.file_name}</td>
-                  <td className="px-4 py-3 text-sm text-slate-700">{formatDate(report.created_at)}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{formatDateTimeIST(report.created_at)}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{report.size_bytes}</td>
                   <td className="px-4 py-3 text-sm">
                     <a

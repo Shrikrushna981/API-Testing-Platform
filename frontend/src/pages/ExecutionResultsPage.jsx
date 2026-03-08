@@ -1,19 +1,8 @@
 import { useEffect, useState } from "react";
 
 import { fetchExecutionRuns, getExecutionReportDownloadUrl } from "../services/executionRuns";
-
-function formatDate(value) {
-  if (!value) {
-    return "-";
-  }
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-
-  return date.toLocaleString();
-}
+import { toUserErrorMessage } from "../utils/apiError";
+import { formatDateTimeIST } from "../utils/time";
 
 function ExecutionResultsPage() {
   const [runs, setRuns] = useState([]);
@@ -25,10 +14,10 @@ function ExecutionResultsPage() {
       setLoading(true);
       setError("");
       try {
-        const data = await fetchExecutionRuns();
+        const data = await fetchExecutionRuns(15);
         setRuns(data.runs || []);
       } catch (err) {
-        setError(err.message || "Failed to load execution history");
+        setError(toUserErrorMessage(err, "Failed to load execution history"));
       } finally {
         setLoading(false);
       }
@@ -87,8 +76,8 @@ function ExecutionResultsPage() {
                   <td className="px-4 py-3 text-sm text-slate-700">{run.total_tests}</td>
                   <td className="px-4 py-3 text-sm text-emerald-700">{run.passed_tests}</td>
                   <td className="px-4 py-3 text-sm text-rose-700">{run.failed_tests}</td>
-                  <td className="px-4 py-3 text-sm text-slate-700">{formatDate(run.started_at)}</td>
-                  <td className="px-4 py-3 text-sm text-slate-700">{formatDate(run.completed_at)}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{formatDateTimeIST(run.started_at)}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{formatDateTimeIST(run.completed_at)}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">
                     {run.status === "COMPLETED" ? (
                       <a

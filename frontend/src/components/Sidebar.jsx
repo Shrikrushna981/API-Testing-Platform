@@ -11,7 +11,7 @@ const links = [
 
 function Sidebar() {
   return (
-    <aside className="w-64 bg-slate-900 text-slate-100 p-6 flex-shrink-0">
+    <aside className="w-64 h-screen sticky top-0 bg-slate-900 text-slate-100 p-6 flex-shrink-0 overflow-y-auto">
       <div className="mb-8">
         <h1 className="text-xl font-bold tracking-wide">API Testing Platform</h1>
       </div>

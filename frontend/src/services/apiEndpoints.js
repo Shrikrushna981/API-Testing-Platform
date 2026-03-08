@@ -1,6 +1,7 @@
 import { createLogger } from "../utils/logger";
+import { readApiError } from "../utils/apiError";
 
-const BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/testing/v1";
+const BASE_URL = import.meta.env.VITE_API_BASE_URL || "https://docaiuat.icicibankltd.com/api/testing/v1";
 const logger = createLogger("service.api-endpoints");
 
 export async function fetchAPIEndpoints() {
@@ -8,7 +9,7 @@ export async function fetchAPIEndpoints() {
   const response = await fetch(`${BASE_URL}/api-endpoints/`);
   if (!response.ok) {
     logger.error("Failed to fetch API endpoints", { status: response.status });
-    throw new Error("Failed to fetch API endpoints");
+    throw new Error(await readApiError(response, "Failed to fetch API endpoints"));
   }
   logger.info("Fetched API endpoints successfully");
   return response.json();
@@ -26,7 +27,7 @@ export async function createAPIEndpoint(payload) {
 
   if (!response.ok) {
     logger.error("Failed to create API endpoint", { status: response.status });
-    throw new Error("Failed to create API endpoint");
+    throw new Error(await readApiError(response, "Failed to create API endpoint"));
   }
 
   logger.info("API endpoint created successfully");
@@ -45,8 +46,7 @@ export async function updateAPIEndpoint(endpointId, payload) {
 
   if (!response.ok) {
     logger.error("Failed to update API endpoint", { status: response.status, endpointId });
-    const errorText = await response.text();
-    throw new Error(errorText || "Failed to update API endpoint");
+    throw new Error(await readApiError(response, "Failed to update API endpoint"));
   }
 
   logger.info("API endpoint updated successfully", { endpointId });
@@ -61,8 +61,7 @@ export async function deleteAPIEndpoint(endpointId) {
 
   if (!response.ok) {
     logger.error("Failed to delete API endpoint", { status: response.status, endpointId });
-    const errorText = await response.text();
-    throw new Error(errorText || "Failed to delete API endpoint");
+    throw new Error(await readApiError(response, "Failed to delete API endpoint"));
   }
 
   logger.info("API endpoint deleted successfully", { endpointId });

@@ -1,4 +1,5 @@
-const BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/testing/v1";
+import { readApiError } from "../utils/apiError";
+const BASE_URL = import.meta.env.VITE_API_BASE_URL || "https://docaiuat.icicibankltd.com/api/testing/v1";
 
 export async function createTestCase(payload) {
   const formData = new FormData();
@@ -23,8 +24,8 @@ export async function createTestCase(payload) {
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(errorText || "Failed to create test case");
+    const errorMessage = await readApiError(response, "Failed to create test case");
+    throw new Error(errorMessage);
   }
 
   return response.json();
@@ -33,7 +34,8 @@ export async function createTestCase(payload) {
 export async function fetchTestCaseCategories() {
   const response = await fetch(`${BASE_URL}/test-cases/categories`);
   if (!response.ok) {
-    throw new Error("Failed to fetch test case categories");
+    const errorMessage = await readApiError(response, "Failed to fetch test case categories");
+    throw new Error(errorMessage);
   }
   return response.json();
 }
@@ -41,7 +43,8 @@ export async function fetchTestCaseCategories() {
 export async function fetchTestCases() {
   const response = await fetch(`${BASE_URL}/test-cases/`);
   if (!response.ok) {
-    throw new Error("Failed to fetch test cases");
+    const errorMessage = await readApiError(response, "Failed to fetch test cases");
+    throw new Error(errorMessage);
   }
   return response.json();
 }
@@ -55,8 +58,8 @@ export async function updateTestCase(testCaseId, payload) {
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(errorText || "Failed to update test case");
+    const errorMessage = await readApiError(response, "Failed to update test case");
+    throw new Error(errorMessage);
   }
   return response.json();
 }
@@ -66,8 +69,8 @@ export async function deleteTestCase(testCaseId) {
     method: "DELETE",
   });
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(errorText || "Failed to delete test case");
+    const errorMessage = await readApiError(response, "Failed to delete test case");
+    throw new Error(errorMessage);
   }
 }
 
@@ -80,8 +83,8 @@ export async function executeTestCases(testCaseIds, description) {
     body: JSON.stringify({ test_case_ids: testCaseIds, description }),
   });
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(errorText || "Failed to start execution");
+    const errorMessage = await readApiError(response, "Failed to start execution");
+    throw new Error(errorMessage);
   }
   return response.json();
 }
@@ -96,8 +99,8 @@ export async function createScheduledExecution(payload) {
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(errorText || "Failed to create schedule");
+    const errorMessage = await readApiError(response, "Failed to create schedule");
+    throw new Error(errorMessage);
   }
 
   return response.json();

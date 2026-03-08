@@ -6,6 +6,7 @@ import {
   fetchAPIEndpoints,
   updateAPIEndpoint,
 } from "../services/apiEndpoints";
+import { toUserErrorMessage } from "../utils/apiError";
 
 const defaultForm = {
   name: "",
@@ -32,7 +33,7 @@ function APIEndpointsPage() {
       const data = await fetchAPIEndpoints();
       setRows(data);
     } catch (err) {
-      setError(err.message || "Could not load API endpoints");
+      setError(toUserErrorMessage(err, "Could not load API endpoints"));
     } finally {
       setLoading(false);
     }
@@ -83,7 +84,7 @@ function APIEndpointsPage() {
       await deleteAPIEndpoint(row.id);
       await loadRows();
     } catch (err) {
-      setError(err.message || "Failed to delete API endpoint");
+      setError(toUserErrorMessage(err, "Failed to delete API endpoint"));
     }
   }
 
@@ -96,6 +97,11 @@ function APIEndpointsPage() {
       let parsedHeaders = {};
       if (form.headers.trim()) {
         parsedHeaders = JSON.parse(form.headers);
+      }
+      if (typeof parsedHeaders !== "object" || Array.isArray(parsedHeaders) || parsedHeaders === null) {
+        setError("Headers must be a valid JSON object");
+        setSubmitting(false);
+        return;
       }
 
       const payload = {
@@ -114,7 +120,7 @@ function APIEndpointsPage() {
       closeModal();
       await loadRows();
     } catch (err) {
-      setError(err.message || `Failed to ${editingEndpointId ? "update" : "create"} API endpoint`);
+      setError(toUserErrorMessage(err, `Failed to ${editingEndpointId ? "update" : "create"} API endpoint`));
     } finally {
       setSubmitting(false);
     }

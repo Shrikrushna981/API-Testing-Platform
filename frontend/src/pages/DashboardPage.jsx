@@ -2,6 +2,8 @@ import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 
 import { fetchDashboardMetrics } from "../services/dashboard";
+import { formatDateTimeIST } from "../utils/time";
+import { toUserErrorMessage } from "../utils/apiError";
 
 const defaultMetrics = {
   total_apis: 0,
@@ -21,17 +23,6 @@ function MetricCard({ title, value }) {
   );
 }
 
-function formatDate(value) {
-  if (!value) {
-    return "-";
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-  return date.toLocaleString();
-}
-
 function DashboardPage() {
   const [metrics, setMetrics] = useState(defaultMetrics);
   const [loading, setLoading] = useState(true);
@@ -45,7 +36,7 @@ function DashboardPage() {
         const data = await fetchDashboardMetrics();
         setMetrics(data);
       } catch (err) {
-        setError(err.message || "Failed to load dashboard metrics");
+        setError(toUserErrorMessage(err, "Failed to load dashboard metrics"));
       } finally {
         setLoading(false);
       }
@@ -119,7 +110,7 @@ function DashboardPage() {
                   <td className="px-4 py-3 text-sm text-slate-800">{item.test_case_name}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{item.status}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{item.duration_ms ?? "-"} ms</td>
-                  <td className="px-4 py-3 text-sm text-slate-700">{formatDate(item.created_at)}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{formatDateTimeIST(item.created_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -167,8 +158,8 @@ function DashboardPage() {
                   </td>
                   <td className="px-4 py-3 text-sm text-slate-800">{item.description}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{item.test_case_count}</td>
-                  <td className="px-4 py-3 text-sm text-slate-700">{formatDate(item.next_run_at)}</td>
-                  <td className="px-4 py-3 text-sm text-slate-700">{formatDate(item.last_executed_at)}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{formatDateTimeIST(item.next_run_at)}</td>
+                  <td className="px-4 py-3 text-sm text-slate-700">{formatDateTimeIST(item.last_executed_at)}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{item.last_execution_run_id ?? "-"}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">{item.is_active ? "Active" : "Completed"}</td>
                 </tr>

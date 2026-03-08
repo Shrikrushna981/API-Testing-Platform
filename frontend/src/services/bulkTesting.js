@@ -1,6 +1,7 @@
 import { createLogger } from "../utils/logger";
+import { readApiError } from "../utils/apiError";
 
-const BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/testing/v1";
+const BASE_URL = import.meta.env.VITE_API_BASE_URL || "https://docaiuat.icicibankltd.com/api/testing/v1";
 const logger = createLogger("service.bulk-testing");
 
 export async function runBulkTest(payload) {
@@ -17,9 +18,9 @@ export async function runBulkTest(payload) {
   });
 
   if (!response.ok) {
-    const text = await response.text();
-    logger.error("Bulk test run failed", { status: response.status, detail: text });
-    throw new Error(text || "Failed to run bulk test");
+    const errorMessage = await readApiError(response, "Failed to run bulk test");
+    logger.error("Bulk test run failed", { status: response.status, detail: errorMessage });
+    throw new Error(errorMessage);
   }
 
   logger.info("Bulk test run completed");
@@ -31,7 +32,7 @@ export async function fetchBulkReports() {
   const response = await fetch(`${BASE_URL}/bulk-tests/reports`);
   if (!response.ok) {
     logger.error("Failed to fetch bulk reports", { status: response.status });
-    throw new Error("Failed to fetch bulk reports");
+    throw new Error(await readApiError(response, "Failed to fetch bulk reports"));
   }
   logger.info("Fetched bulk reports successfully");
   return response.json();
